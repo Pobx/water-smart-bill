@@ -24,9 +24,18 @@ erDiagram
     tw_pricing_types ||--o{ tw_meter_type_rate_configs : "1:N"
     tw_meter_type_rate_configs ||--o{ tw_meter_type_rate_tiers : "1:N"
     organizations ||--o{ invoice_period : "1:N"
+    organizations ||--o{ tw_meter_routes : "1:N (เส้นทางจดมิเตอร์)"
+    users ||--o{ tw_meter_routes : "1:N (Staff รับผิดชอบ)"
+    tw_meter_routes ||--o{ tw_meter_infos : "1:N"
     tw_meter_infos ||--o{ tw_invoice : "1:N"
     invoice_period ||--o{ tw_invoice : "1:N"
     tw_acc_transactions ||--o| tw_invoice : "1:1"
+    payment_batches ||--o{ tw_acc_transactions : "1:N (Bulk Payment)"
+    organizations ||--o{ debt_notices : "1:N"
+    users ||--o{ debt_notices : "1:N (ใบแจ้งเตือนหนี้)"
+    debt_notices ||--o{ tw_meter_infos : "1:N (อ้างอิงการตัดมิเตอร์)"
+    organizations ||--o{ incidents : "1:N"
+    users ||--o{ incidents : "1:N (ผู้แจ้งเหตุ/ผู้รับงาน)"
 ```
 
 ---
@@ -81,6 +90,7 @@ erDiagram
 | `org_logo_img` | `VARCHAR(255)` | | URL โลโก้ อบต. |
 | `meternumbercode` | `VARCHAR(50)` | `DEFAULT 'M'` | Prefix รหัสมิเตอร์น้ำ |
 | `cutmeter_count` | `INTEGER` | `NOT NULL DEFAULT 3` | จำนวนงวดค้างชำระก่อนแจ้งตัดมิเตอร์ |
+| `overdue_threshold` | `INTEGER` | `NOT NULL DEFAULT 2` | จำนวนรอบบิลค้างชำระเริ่มต้นก่อนออกใบแจ้งเตือนหนี้ (Admin กำหนดได้) |
 | `vat` | `NUMERIC(18,4)` | `NOT NULL DEFAULT 7.0000` | อัตราภาษีมูลค่าเพิ่ม (%) |
 | `lat` | `VARCHAR(50)` | `NOT NULL DEFAULT '15.8000'` | พิกัดละติจูด |
 | `long` | `VARCHAR(50)` | `NOT NULL DEFAULT '104.1000'` | พิกัดลองจิจูด |
@@ -213,10 +223,12 @@ erDiagram
 | `undertake_zone_id` | `BIGINT` | `NOT NULL REFERENCES zones(id)` | หมู่บ้านที่ติดตั้ง |
 | `undertake_subzone_id` | `BIGINT` | `NOT NULL REFERENCES subzones(id)` | คุ้ม/สายจดมิเตอร์ |
 | `metertype_id` | `BIGINT` | `REFERENCES tw_meter_types(id)` | ประเภทมิเตอร์ |
+| `route_id` | `BIGINT` | `REFERENCES tw_meter_routes(id)` | เส้นทางจดมิเตอร์ที่ผูกกับเจ้าหน้าที่ (Migration 000004) |
 | `acceptance_date` | `DATE` | `NOT NULL DEFAULT CURRENT_DATE` | วันที่ติดตั้ง/ขึ้นทะเบียน |
-| `status` | `TEXT` | `CHECK (status IN ('active', 'inactive', 'deleted'))` | สถานะมิเตอร์ |
+| `status` | `TEXT` | `CHECK (status IN ('active', 'inactive', 'disconnected', 'deleted'))` | สถานะมิเตอร์ (`disconnected` = ถูกตัดมิเตอร์, Migration 000006) |
 | `owe_count` | `INTEGER` | `NOT NULL DEFAULT 0` | จำนวนงวดที่ค้างชำระ |
 | `cutmeter` | `TEXT` | `CHECK (cutmeter IN ('0', '1'))` | สถานะตัดมิเตอร์ (`0`=ปกติ, `1`=ถูกตัด) |
+| `debt_notice_id` | `UUID` | `REFERENCES debt_notices(id)` | อ้างอิงใบแจ้งเตือนหนี้ที่ใช้สั่งตัดมิเตอร์ (Migration 000006) |
 | `last_meter_recording` | `INTEGER` | `NOT NULL DEFAULT 0` | เลขมิเตอร์ล่าสุดที่บันทึกไว้ |
 | `created_at` | `TIMESTAMPTZ` | `DEFAULT NOW()` | วันเวลาที่สร้าง |
 | `updated_at` | `TIMESTAMPTZ` | `DEFAULT NOW()` | วันเวลาที่แก้ไขล่าสุด |
@@ -265,8 +277,68 @@ erDiagram
 | `payment_method` | `VARCHAR(50)` | `NOT NULL DEFAULT 'cash'` | ช่องทางชำระเงิน (`cash`, `qr_promptpay`, `transfer`) |
 | `status` | `TEXT` | `CHECK (status IN ('1', '0'))` | สถานะ (`1`=สำเร็จ, `0`=ยกเลิก) |
 | `cashier` | `BIGINT` | `NOT NULL` | รหัสเจ้าหน้าที่ผู้รับเงิน |
+| `batch_payment_id` | `UUID` | `REFERENCES payment_batches(id)` | รหัสชุดชำระเงินแบบรวมหลายรอบบิล (Migration 000005) |
 | `created_at` | `TIMESTAMPTZ` | `DEFAULT NOW()` | วันเวลาที่รับชำระ |
 | `updated_at` | `TIMESTAMPTZ` | `DEFAULT NOW()` | วันเวลาที่แก้ไขล่าสุด |
+
+---
+
+### 2.5 เส้นทางจดมิเตอร์ การชำระรวมรอบบิล การจัดการหนี้ และการแจ้งเหตุ (`tw_meter_routes`, `payment_batches`, `debt_notices`, `incidents`)
+
+#### ตาราง `tw_meter_routes` (เส้นทางจดมิเตอร์ผูกกับเจ้าหน้าที่ — RLS Enabled)
+| คอลัมน์ | ชนิดข้อมูล | ข้อจำกัด (Constraints) | คำอธิบาย |
+| :--- | :--- | :--- | :--- |
+| `id` | `BIGSERIAL` | `PRIMARY KEY` | รหัสเส้นทางจดมิเตอร์ |
+| `org_id` | `BIGINT` | `NOT NULL REFERENCES organizations(id)` | รหัส อบต. |
+| `name` | `VARCHAR(100)` | `NOT NULL` | ชื่อเส้นทาง (เช่น สาย A หมู่ 1) |
+| `staff_id` | `BIGINT` | `REFERENCES users(id)` | รหัสเจ้าหน้าที่จดมิเตอร์ที่รับผิดชอบ |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | วันเวลาที่สร้าง |
+
+#### ตาราง `payment_batches` (ชุดรับชำระเงินรวมหลายรอบบิล — RLS Enabled)
+| คอลัมน์ | ชนิดข้อมูล | ข้อจำกัด (Constraints) | คำอธิบาย |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | Idempotency Key ป้องกันการตัดชำระซ้ำ |
+| `org_id` | `BIGINT` | `NOT NULL REFERENCES organizations(id)` | รหัส อบต. |
+| `user_id` | `BIGINT` | `NOT NULL REFERENCES users(id)` | รหัสผู้ใช้น้ำ |
+| `total_amount` | `NUMERIC(12,2)` | `NOT NULL` | ยอดรับชำระรวมทั้งสิ้น |
+| `paid_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | วันเวลาที่รับชำระ |
+| `received_by` | `BIGINT` | `NOT NULL REFERENCES users(id)` | รหัสเจ้าหน้าที่การเงินผู้รับเงิน |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | วันเวลาที่สร้าง |
+
+#### ตาราง `debt_notices` (ใบแจ้งเตือนหนี้ค้างชำระและประวัติตัด/เปิดมิเตอร์ — RLS Enabled)
+| คอลัมน์ | ชนิดข้อมูล | ข้อจำกัด (Constraints) | คำอธิบาย |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | รหัสใบแจ้งเตือนหนี้ |
+| `org_id` | `BIGINT` | `NOT NULL REFERENCES organizations(id)` | รหัส อบต. |
+| `user_id` | `BIGINT` | `NOT NULL REFERENCES users(id)` | รหัสผู้ใช้น้ำ |
+| `invoice_ids` | `BIGINT[]` | `NOT NULL` | รายการ `tw_invoice.id` ที่ค้างชำระ |
+| `total_overdue_amount` | `NUMERIC(12,2)` | `NOT NULL` | ยอดหนี้ค้างชำระรวม |
+| `status` | `VARCHAR(20)` | `NOT NULL DEFAULT 'pending'` | สถานะ (`pending`, `sent`, `cut`, `restored`) |
+| `notice_sent_at` | `TIMESTAMPTZ` | `NULLABLE` | วันเวลาที่ออกใบแจ้งเตือน |
+| `cut_at` | `TIMESTAMPTZ` | `NULLABLE` | วันเวลาที่ตัดมิเตอร์ |
+| `cut_by` | `BIGINT` | `REFERENCES users(id)` | รหัสเจ้าหน้าที่ผู้ตัดมิเตอร์ |
+| `cut_meter_reading` | `NUMERIC(10,2)` | `NULLABLE` | เลขมิเตอร์ล่าสุดก่อนตัด |
+| `restored_at` | `TIMESTAMPTZ` | `NULLABLE` | วันเวลาที่เปิดมิเตอร์คืน |
+| `restored_by` | `BIGINT` | `REFERENCES users(id)` | รหัสเจ้าหน้าที่ผู้เปิดมิเตอร์คืน |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | วันเวลาที่สร้าง |
+
+#### ตาราง `incidents` (การแจ้งเหตุขัดข้องจากลูกบ้าน — RLS Enabled)
+| คอลัมน์ | ชนิดข้อมูล | ข้อจำกัด (Constraints) | คำอธิบาย |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | รหัสใบแจ้งเหตุ |
+| `org_id` | `BIGINT` | `NOT NULL REFERENCES organizations(id)` | รหัส อบต. |
+| `reporter_user_id` | `BIGINT` | `NOT NULL REFERENCES users(id)` | รหัสผู้แจ้งเหตุ |
+| `incident_type` | `VARCHAR(50)` | `NOT NULL` | ประเภทเหตุ (`no_water`, `cloudy_water`, `broken_pipe`, `other`) |
+| `description` | `TEXT` | `NULLABLE` | รายละเอียดเหตุการณ์ |
+| `lat` | `NUMERIC(10,7)` | `NULLABLE` | พิกัดละติจูด GPS (ห้าม log ใน application logs) |
+| `lng` | `NUMERIC(10,7)` | `NULLABLE` | พิกัดลองจิจูด GPS (ห้าม log ใน application logs) |
+| `photo_url` | `TEXT` | `NULLABLE` | พาธรูปถ่ายประกอบการแจ้งเหตุ |
+| `status` | `VARCHAR(20)` | `NOT NULL DEFAULT 'open'` | สถานะ (`open`, `in_progress`, `resolved`, `closed`) |
+| `assigned_to` | `BIGINT` | `REFERENCES users(id)` | เจ้าหน้าที่ผู้รับงาน |
+| `assigned_at` | `TIMESTAMPTZ` | `NULLABLE` | วันเวลาที่รับงาน |
+| `resolved_at` | `TIMESTAMPTZ` | `NULLABLE` | วันเวลาที่แก้ไขเสร็จสิ้น |
+| `resolution_note` | `TEXT` | `NULLABLE` | บันทึกการแก้ไขปัญหา |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | วันเวลาที่แจ้งเหตุ |
 
 ---
 
@@ -277,3 +349,7 @@ erDiagram
 | 2026-11-18 | `000001_water_smart_bill_schema.up.sql` | สร้างตารางหลักของระบบ Water Smart Bill พร้อมเพิ่ม `house_no`, Default Avatar support, `client_reading_id` สำหรับ Offline Sync, และ `reading_photo_url` / `ocr_confidence` สำหรับระบบ OCR | [ADR 0002](../adr/0002-water-smart-bill-system-architecture.md), [ADR 0003](../adr/0003-offline-first-sync-bluetooth-escpos-and-hybrid-ocr.md) |
 | 2026-11-18 | `000002_enable_rls.up.sql` | เปิดใช้งาน PostgreSQL Row-Level Security (RLS) แยกข้อมูลตาม `org_id` | [ADR 0002](../adr/0002-water-smart-bill-system-architecture.md) |
 | 2026-11-18 | `000003_add_payment_receipt_fields.up.sql` | เพิ่มคอลัมน์ `payment_method`, `receipt_no`, `paid_at`, `cashier_id` บนตาราง `tw_invoice` สำหรับระบบโต๊ะการเงินและออกใบเสร็จ | [ADR 0006](../adr/0006-finance-cashier-invoicing-receipts-and-csv-export.md) |
+| 2026-11-28 | `000004_add_meter_routes.up.sql` | เพิ่มตาราง `tw_meter_routes` พร้อม RLS และเพิ่มคอลัมน์ `route_id` บน `tw_meter_infos` | [ADR 0011](../adr/0011-new-features-debt-incident-report-ux-fixes.md) |
+| 2026-11-28 | `000005_add_payment_batches_debt_notices.up.sql` | เพิ่มตาราง `payment_batches` และ `debt_notices` พร้อม RLS และเพิ่ม `batch_payment_id` บน `tw_acc_transactions` | [ADR 0011](../adr/0011-new-features-debt-incident-report-ux-fixes.md) |
+| 2026-11-28 | `000006_add_meter_status_org_threshold.up.sql` | ขยาย CHECK constraint ของ `tw_meter_infos.status` รองรับ `'disconnected'`, เพิ่ม `debt_notice_id` และเพิ่ม `organizations.overdue_threshold` (default 2) | [ADR 0011](../adr/0011-new-features-debt-incident-report-ux-fixes.md) |
+| 2026-11-28 | `000007_add_incidents.up.sql` | เพิ่มตาราง `incidents` พร้อม index `(org_id, status)` และ RLS สำหรับระบบแจ้งเหตุ GPS + รูปถ่าย | [ADR 0011](../adr/0011-new-features-debt-incident-report-ux-fixes.md) |

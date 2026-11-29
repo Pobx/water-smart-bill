@@ -2118,6 +2118,69 @@ func TestResolveIncident_InvalidTransition(t *testing.T) {
 	}
 }
 
+func TestGetCollectionReport_DateRangeFilter(t *testing.T) {
+	repo := memory.NewStore()
+	svc := services.NewWaterBillService(repo)
+	srv := rest.NewServer(rest.ServerConfig{
+		AppEnv:       "development",
+		Verifier:     stubVerifier{},
+		Blacklist:    blacklist.NewStore(""),
+		WaterService: svc,
+	})
+
+	// Invalid from date -> 400
+	badFromReq := httptest.NewRequest(http.MethodGet, "/api/v1/tabwater/reports/collections?from=not-a-date", nil)
+	badFromReq.Header.Set("Authorization", "Bearer valid-admin-token")
+	badFromRec := httptest.NewRecorder()
+	srv.ServeHTTP(badFromRec, badFromReq)
+	if badFromRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid from date, got %d: %s", badFromRec.Code, badFromRec.Body.String())
+	}
+
+	// from > to -> 400
+	invertedReq := httptest.NewRequest(http.MethodGet, "/api/v1/tabwater/reports/collections?from=2026-12-01&to=2026-11-01", nil)
+	invertedReq.Header.Set("Authorization", "Bearer valid-admin-token")
+	invertedRec := httptest.NewRecorder()
+	srv.ServeHTTP(invertedRec, invertedReq)
+	if invertedRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for from > to, got %d: %s", invertedRec.Code, invertedRec.Body.String())
+	}
+
+	// Out-of-range dates -> 200 with 0 invoices
+	emptyRangeReq := httptest.NewRequest(http.MethodGet, "/api/v1/tabwater/reports/collections?from=2020-01-01&to=2020-01-31", nil)
+	emptyRangeReq.Header.Set("Authorization", "Bearer valid-admin-token")
+	emptyRangeRec := httptest.NewRecorder()
+	srv.ServeHTTP(emptyRangeRec, emptyRangeReq)
+	if emptyRangeRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid empty range, got %d: %s", emptyRangeRec.Code, emptyRangeRec.Body.String())
+	}
+	var emptyReport struct {
+		TotalInvoices int           `json:"total_invoices"`
+		Invoices      []interface{} `json:"invoices"`
+	}
+	_ = json.Unmarshal(emptyRangeRec.Body.Bytes(), &emptyReport)
+	if emptyReport.TotalInvoices != 0 || len(emptyReport.Invoices) != 0 {
+		t.Fatalf("expected 0 invoices in 2020 range, got %+v", emptyReport)
+	}
+
+	// Wide range covering today -> 200 with seeded invoices
+	today := time.Now().Format("2006-01-02")
+	validRangeReq := httptest.NewRequest(http.MethodGet, "/api/v1/tabwater/reports/collections?from=2020-01-01&to="+today, nil)
+	validRangeReq.Header.Set("Authorization", "Bearer valid-admin-token")
+	validRangeRec := httptest.NewRecorder()
+	srv.ServeHTTP(validRangeRec, validRangeReq)
+	if validRangeRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for wide date range, got %d: %s", validRangeRec.Code, validRangeRec.Body.String())
+	}
+	var wideReport struct {
+		TotalInvoices int `json:"total_invoices"`
+	}
+	_ = json.Unmarshal(validRangeRec.Body.Bytes(), &wideReport)
+	if wideReport.TotalInvoices == 0 {
+		t.Fatalf("expected seeded invoices in wide range up to %s, got 0", today)
+	}
+}
+
 
 
 
