@@ -664,8 +664,29 @@ func (h *WaterBillRestHandler) GetCollectionReport(c echo.Context) error {
 			periodID = &parsed
 		}
 	}
+	var fromDate, toDate *time.Time
+	if rawFrom := strings.TrimSpace(c.QueryParam("from")); rawFrom != "" {
+		parsed, err := time.Parse("2006-01-02", rawFrom)
+		if err != nil {
+			return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid from date format, expected YYYY-MM-DD")
+		}
+		fromDate = &parsed
+	}
+	if rawTo := strings.TrimSpace(c.QueryParam("to")); rawTo != "" {
+		parsed, err := time.Parse("2006-01-02", rawTo)
+		if err != nil {
+			return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid to date format, expected YYYY-MM-DD")
+		}
+		endOfDay := parsed.Add(24*time.Hour - time.Nanosecond)
+		toDate = &endOfDay
+	}
+	if fromDate != nil && toDate != nil && fromDate.After(*toDate) {
+		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "from date must not be after to date")
+	}
 	filter := application.CollectionReportFilter{
 		PeriodID: periodID,
+		FromDate: fromDate,
+		ToDate:   toDate,
 		Status:   c.QueryParam("status"),
 	}
 

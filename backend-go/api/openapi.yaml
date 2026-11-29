@@ -248,6 +248,20 @@ paths:
             type: string
             enum: [json, csv]
           description: รูปแบบข้อมูลที่ต้องการดาวน์โหลด (json หรือ csv)
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: วันที่เริ่มต้นช่วงรายงาน (YYYY-MM-DD)
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: วันที่สิ้นสุดช่วงรายงาน (YYYY-MM-DD)
       responses:
         '200':
           description: สรุปรายงานการจัดเก็บค่าน้ำ
@@ -258,3 +272,263 @@ paths:
             text/csv:
               schema:
                 type: string
+        '400':
+          description: รูปแบบวันที่ไม่ถูกต้องหรือ from > to
+  /api/v1/tabwater/meter-routes:
+    get:
+      summary: ดึงรายการเส้นทางจดมิเตอร์ตาม org_id (Staff/Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: org_id
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: รายการเส้นทางจดมิเตอร์ (`{"items": [...]}`)
+        '403':
+          description: Forbidden
+  /api/v1/tabwater/readings:
+    get:
+      summary: ดึงรายการมิเตอร์ที่บันทึกแล้วหรือยังไม่บันทึกตามรอบบิลและเส้นทาง (Staff/Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: period_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [recorded, pending]
+        - name: route_id
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: รายการสถานะการจดมิเตอร์ (`{"items": [...]}`)
+        '400':
+          description: พารามิเตอร์ไม่ถูกต้อง
+  /api/v1/tabwater/rate-configs/{id}:
+    put:
+      summary: แก้ไข VAT, ค่ารักษามิเตอร์ และขั้นบันไดอัตราค่าน้ำ (Admin เท่านั้น)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: บันทึกอัตราค่าน้ำสำเร็จ
+        '400':
+          description: ขั้นบันไดมีช่วงว่าง (gap) หรือซ้อนทับ (overlap)
+        '403':
+          description: Forbidden (Admin only)
+        '409':
+          description: งวดบิลปิดแล้วไม่สามารถแก้ไขได้
+  /api/v1/users/{id}/outstanding:
+    get:
+      summary: ดึงใบแจ้งหนี้ค้างชำระทั้งหมดและยอดรวมของผู้ใช้น้ำ (Finance/Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: ยอดค้างชำระรวมและรายการใบแจ้งหนี้
+  /api/v1/tabwater/payments/bulk:
+    post:
+      summary: รับชำระเงินรวมหลายรอบบิลแบบ Atomic Transaction พร้อม Idempotency Key (Finance/Admin)
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: ชำระเงินรวมหลายรอบบิลสำเร็จ
+        '400':
+          description: ยอดชำระไม่ครบหรือข้อมูลไม่ถูกต้อง
+        '409':
+          description: batch_id ซ้ำ (Idempotency Conflict)
+  /api/v1/debt-notices:
+    get:
+      summary: ดึงรายการใบแจ้งเตือนหนี้ค้างชำระในองค์กร (Staff/Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, sent, cut, restored]
+        - name: user_id
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: รายการใบแจ้งเตือนหนี้ (`{"items": [...]}`)
+    post:
+      summary: ออกใบแจ้งเตือนหนี้ค้างชำระ (Admin เท่านั้น)
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: สร้างใบแจ้งเตือนหนี้สำเร็จ
+        '403':
+          description: Forbidden (Admin only)
+  /api/v1/debt-notices/{id}/cut:
+    patch:
+      summary: บันทึกการตัดมิเตอร์พร้อมเลขมิเตอร์ล่าสุด (Staff/Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: ตัดมิเตอร์และอัปเดตสถานะเป็น disconnected สำเร็จ
+        '404':
+          description: ไม่พบใบแจ้งเตือนหนี้
+  /api/v1/debt-notices/{id}/restore:
+    patch:
+      summary: บันทึกการเปิดมิเตอร์คืนหลังชำระหนี้ครบถ้วน (Staff/Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: เปิดมิเตอร์คืนสำเร็จ
+        '400':
+          description: ยังมียอดค้างชำระ (outstanding balance remaining)
+  /api/v1/users/{user_id}/debt-notices:
+    get:
+      summary: ดึงรายการใบแจ้งเตือนหนี้ของผู้ใช้น้ำ (Resident เห็นเฉพาะของตนเอง)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: รายการใบแจ้งเตือนหนี้ของผู้ใช้น้ำ (`{"items": [...]}`)
+        '403':
+          description: Forbidden
+  /api/v1/incidents:
+    get:
+      summary: ดึงรายการแจ้งเหตุทั้งหมดในองค์กรโดยไม่ส่ง lat/lng (Staff/Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [open, in_progress, resolved, closed]
+        - name: assigned_to
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: รายการแจ้งเหตุ (`{"items": [...]}`)
+    post:
+      summary: แจ้งเหตุขัดข้องพร้อมพิกัด GPS (optional) และรูปถ่าย (multipart/form-data)
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: สร้างใบแจ้งเหตุสำเร็จ
+        '400':
+          description: ประเภทไฟล์หรือข้อมูลไม่ถูกต้อง
+  /api/v1/incidents/my:
+    get:
+      summary: ดึงรายการแจ้งเหตุของตนเอง (Fail-closed 403 หากไม่สามารถระบุตัวตนผู้แจ้งได้)
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: รายการแจ้งเหตุของผู้ใช้งานปัจจุบัน (`{"items": [...]}`)
+        '403':
+          description: Forbidden
+  /api/v1/incidents/{id}:
+    get:
+      summary: ดึงรายละเอียดใบแจ้งเหตุพร้อมพิกัด GPS และรูปถ่าย (Resident เห็นเฉพาะของตนเอง มิฉะนั้น 404)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: รายละเอียดใบแจ้งเหตุ
+        '404':
+          description: ไม่พบใบแจ้งเหตุ
+  /api/v1/incidents/{id}/assign:
+    patch:
+      summary: รับงานแก้ไขเหตุขัดข้อง (Staff/Admin ภายในองค์กรเดียวกัน)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: มอบหมายงานสำเร็จ
+        '400':
+          description: staff_id ไม่อยู่ในองค์กรหรือสถานะไม่ถูกต้อง
+  /api/v1/incidents/{id}/resolve:
+    patch:
+      summary: ปิดงานแก้ไขเหตุขัดข้องพร้อมบันทึกผล (Staff/Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: ปิดงานสำเร็จ
+        '400':
+          description: สถานะไม่ถูกต้องหรือไม่ได้ระบุ resolution_note

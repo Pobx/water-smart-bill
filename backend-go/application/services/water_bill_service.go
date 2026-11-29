@@ -459,10 +459,52 @@ func (s *WaterBillService) LinkLiffAccount(ctx context.Context, cmd application.
 	return s.Repository.LinkLiffAccount(ctx, cmd)
 }
 
+func parseInvoiceTimestamp(inv application.WaterInvoice) (time.Time, bool) {
+	raw := strings.TrimSpace(inv.PaidAt)
+	if raw == "" {
+		raw = strings.TrimSpace(inv.RecordedAt)
+	}
+	if raw == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05-07", "2006-01-02"} {
+		if ts, err := time.Parse(layout, raw); err == nil {
+			return ts, true
+		}
+	}
+	if len(raw) >= 10 {
+		if ts, err := time.Parse("2006-01-02", raw[:10]); err == nil {
+			return ts, true
+		}
+	}
+	return time.Time{}, false
+}
+
 func (s *WaterBillService) GetCollectionReport(ctx context.Context, claims application.Claims, filter application.CollectionReportFilter) (application.CollectionSummaryReport, error) {
+	if filter.FromDate != nil && filter.ToDate != nil && filter.FromDate.After(*filter.ToDate) {
+		return application.CollectionSummaryReport{}, application.ErrBadRequest
+	}
 	invoices, err := s.ListInvoices(ctx, claims, filter.Status, filter.PeriodID)
 	if err != nil {
 		return application.CollectionSummaryReport{}, err
+	}
+
+	if filter.FromDate != nil || filter.ToDate != nil {
+		filtered := make([]application.WaterInvoice, 0, len(invoices))
+		for _, inv := range invoices {
+			ts, ok := parseInvoiceTimestamp(inv)
+			if !ok {
+				continue
+			}
+			if filter.FromDate != nil && ts.Before(*filter.FromDate) {
+				continue
+			}
+			if filter.ToDate != nil && ts.After(*filter.ToDate) {
+				continue
+			}
+			filtered = append(filtered, inv)
+		}
+		invoices = filtered
 	}
 
 	report := application.CollectionSummaryReport{
