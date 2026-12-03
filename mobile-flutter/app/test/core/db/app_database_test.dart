@@ -1,0 +1,416 @@
+import 'package:app/core/db/app_database.dart';
+import 'package:app/core/db/database_provider.dart';
+import 'package:app/features/bootstrap/bootstrap.dart';
+import 'package:dio/dio.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+class _MockDio extends Mock implements Dio {}
+
+Map<String, dynamic> _sampleBundleJson({
+  double meter101LastReading = 120.0,
+  double meter102LastReading = 50.0,
+  String meter101HomeownerName = 'สมชาย ใจดี',
+}) {
+  return {
+    'organization': {
+      'id': 1,
+      'org_code': 'OBT-01',
+      'org_name': 'อบต. ทดสอบ',
+      'org_address': '99 หมู่ 1 ต.ทดสอบ',
+      'org_phone': '02-000-0000',
+      'vat': 7.0,
+      'meternumbercode': 'TW',
+    },
+    'periods': [
+      {
+        'id': 10,
+        'org_id': 1,
+        'period_name': 'เมษายน 2569',
+        'start_date': '2026-04-01',
+        'end_date': '2026-04-30',
+        'status': 'closed',
+      },
+      {
+        'id': 11,
+        'org_id': 1,
+        'period_name': 'พฤษภาคม 2569',
+        'start_date': '2026-05-01',
+        'end_date': '2026-05-31',
+        'status': 'active',
+      },
+    ],
+    'rate_config': {
+      'id': 5,
+      'org_id': 1,
+      'meter_type_id': 1,
+      'meter_type_name': 'มิเตอร์บ้านพักอาศัย 1/2 นิ้ว',
+      'pricing_type': 'progressive',
+      'reserve_fee': 15.0,
+      'vat': 7.0,
+      'tiers': [
+        {
+          'tier_order': 1,
+          'min_units': 0,
+          'max_units': 10,
+          'rate_per_unit': 5.0,
+        },
+        {
+          'tier_order': 2,
+          'min_units': 11,
+          'max_units': 20,
+          'rate_per_unit': 8.0,
+        },
+        {
+          'tier_order': 3,
+          'min_units': 21,
+          'max_units': null,
+          'rate_per_unit': 10.0,
+        },
+      ],
+    },
+    'zones': [
+      {
+        'id': 1,
+        'org_id': 1,
+        'zone_name': 'หมู่ 1 บ้านเหนือ',
+        'moo_no': 1,
+        'status': 'active',
+      },
+    ],
+    'meters': [
+      {
+        'meter_id': 101,
+        'org_id': 1,
+        'user_id': 1001,
+        'homeowner_name': meter101HomeownerName,
+        'homeowner_avatar_url': '/api/v1/avatars/default?name=Somchai',
+        'house_no': '12/1',
+        'meternumber': 'TW-00101',
+        'undertake_zone_id': 1,
+        'zone_name': 'หมู่ 1 บ้านเหนือ',
+        'undertake_subzone_id': 1,
+        'subzone_name': 'ซอย 1',
+        'metertype_id': 1,
+        'meter_type_name': '1/2 นิ้ว',
+        'status': 'active',
+        'cutmeter': '0',
+        'last_meter_recording': meter101LastReading,
+        'route_id': 7,
+      },
+      {
+        'meter_id': 102,
+        'org_id': 1,
+        'user_id': 1002,
+        'homeowner_name': 'สมหญิง รักน้ำ',
+        'homeowner_avatar_url': '',
+        'house_no': '12/2',
+        'meternumber': 'TW-00102',
+        'undertake_zone_id': 1,
+        'zone_name': 'หมู่ 1 บ้านเหนือ',
+        'undertake_subzone_id': 1,
+        'subzone_name': 'ซอย 2',
+        'metertype_id': 1,
+        'meter_type_name': '1/2 นิ้ว',
+        'status': 'active',
+        'cutmeter': '0',
+        'last_meter_recording': meter102LastReading,
+        'route_id': 8,
+      },
+    ],
+  };
+}
+
+Map<String, dynamic> _sampleRoutesJson() {
+  return {
+    'items': [
+      {'id': 7, 'org_id': 1, 'name': 'สายจด A (หมู่ 1 เหนือ)', 'staff_id': 42},
+      {'id': 8, 'org_id': 1, 'name': 'สายจด B (หมู่ 1 ใต้)', 'staff_id': null},
+    ],
+  };
+}
+
+void main() {
+  late AppDatabase db;
+
+  setUp(() {
+    db = AppDatabase(NativeDatabase.memory());
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  group('AppDatabase — bundle upsert & reactive queries', () {
+    test('upserts org, periods, rate config + tiers, routes, meters and sync_state', () async {
+      final bundle = OfflineBundlePayload.fromJson(_sampleBundleJson());
+      final routes = parseMeterRoutesResponse(_sampleRoutesJson());
+      final syncedAt = DateTime.utc(2026, 5, 2, 10, 30);
+
+      await db.upsertBundle(bundle, routes, syncedAt: syncedAt);
+
+      final activePeriod = await db.watchActivePeriod().first;
+      expect(activePeriod, isNotNull);
+      expect(activePeriod!.id, 11);
+      expect(activePeriod.periodName, 'พฤษภาคม 2569');
+
+      final storedRoutes = await db.watchRoutes().first;
+      expect(storedRoutes, hasLength(2));
+      expect(storedRoutes.first.name, 'สายจด A (หมู่ 1 เหนือ)');
+
+      final allMeters = await db.watchMeters().first;
+      expect(allMeters, hasLength(2));
+
+      final route7Meters = await db.watchMeters(routeId: 7).first;
+      expect(route7Meters, hasLength(1));
+      expect(route7Meters.single.meterId, 101);
+
+      final searchMeters = await db.watchMeters(query: 'สมหญิง').first;
+      expect(searchMeters, hasLength(1));
+      expect(searchMeters.single.meterId, 102);
+
+      final lastBundleAt = await db.getSyncState('last_bundle_at');
+      expect(lastBundleAt, syncedAt.toIso8601String());
+    });
+
+    test('protects lastMeterRecording of meters with pending or syncing readings on re-pull', () async {
+      final initialBundle = OfflineBundlePayload.fromJson(
+        _sampleBundleJson(meter101LastReading: 120.0, meter102LastReading: 50.0),
+      );
+      final routes = parseMeterRoutesResponse(_sampleRoutesJson());
+      await db.upsertBundle(initialBundle, routes);
+
+      // Insert a pending local reading for meter 101
+      await db.into(db.readings).insert(
+            ReadingsCompanion.insert(
+              clientReadingId: 'read-uuid-101',
+              meterId: 101,
+              periodId: 11,
+              lastMeter: 120.0,
+              currentMeter: 135.0,
+              waterUsed: 15.0,
+              waterCharge: 90.0,
+              reserveFee: 15.0,
+              vatAmount: 7.35,
+              totalPaid: 112.35,
+              recordedAt: DateTime.utc(2026, 5, 2, 11, 0),
+              syncStatus: const Value('pending'),
+            ),
+          );
+
+      // Re-pull bundle with updated server values for both meters
+      final updatedBundle = OfflineBundlePayload.fromJson(
+        _sampleBundleJson(
+          meter101LastReading: 125.0,
+          meter102LastReading: 65.0,
+          meter101HomeownerName: 'สมชาย ใจดี (อัปเดต)',
+        ),
+      );
+      await db.upsertBundle(updatedBundle, routes);
+
+      final meters = await db.watchMeters().first;
+      final m101 = meters.firstWhere((m) => m.meterId == 101);
+      final m102 = meters.firstWhere((m) => m.meterId == 102);
+
+      // Meter 101 has a pending reading -> lastMeterRecording MUST NOT be overwritten,
+      // while non-dirty metadata (homeownerName) is updated.
+      expect(m101.lastMeterRecording, 120.0);
+      expect(m101.homeownerName, 'สมชาย ใจดี (อัปเดต)');
+
+      // Meter 102 has no unsynced reading -> lastMeterRecording updates normally.
+      expect(m102.lastMeterRecording, 65.0);
+    });
+
+    test('effectiveLastMeter returns max of meter.lastMeterRecording and unsynced local readings', () async {
+      final bundle = OfflineBundlePayload.fromJson(
+        _sampleBundleJson(meter101LastReading: 120.0),
+      );
+      await db.upsertBundle(bundle, parseMeterRoutesResponse(_sampleRoutesJson()));
+
+      expect(await db.effectiveLastMeter(101), 120.0);
+
+      // Add a pending reading with currentMeter = 135.0
+      await db.into(db.readings).insert(
+            ReadingsCompanion.insert(
+              clientReadingId: 'read-uuid-1',
+              meterId: 101,
+              periodId: 11,
+              lastMeter: 120.0,
+              currentMeter: 135.0,
+              waterUsed: 15.0,
+              waterCharge: 90.0,
+              reserveFee: 15.0,
+              vatAmount: 7.35,
+              totalPaid: 112.35,
+              recordedAt: DateTime.utc(2026, 5, 2, 11, 0),
+              syncStatus: const Value('pending'),
+            ),
+          );
+
+      expect(await db.effectiveLastMeter(101), 135.0);
+
+      // Add a second unsynced reading (syncing) for a newer period with currentMeter = 152.0
+      await db.into(db.readings).insert(
+            ReadingsCompanion.insert(
+              clientReadingId: 'read-uuid-2',
+              meterId: 101,
+              periodId: 12,
+              lastMeter: 135.0,
+              currentMeter: 152.0,
+              waterUsed: 17.0,
+              waterCharge: 106.0,
+              reserveFee: 15.0,
+              vatAmount: 8.47,
+              totalPaid: 129.47,
+              recordedAt: DateTime.utc(2026, 6, 2, 11, 0),
+              syncStatus: const Value('syncing'),
+            ),
+          );
+
+      expect(await db.effectiveLastMeter(101), 152.0);
+    });
+
+    test('hasPendingSyncReadings and watchPendingSyncCount reflect unsynced readings accurately', () async {
+      expect(await db.hasPendingSyncReadings(), isFalse);
+      expect(await db.watchPendingSyncCount().first, 0);
+
+      await db.into(db.readings).insert(
+            ReadingsCompanion.insert(
+              clientReadingId: 'read-pending-1',
+              meterId: 101,
+              periodId: 11,
+              lastMeter: 120.0,
+              currentMeter: 130.0,
+              waterUsed: 10.0,
+              waterCharge: 50.0,
+              reserveFee: 15.0,
+              vatAmount: 4.55,
+              totalPaid: 69.55,
+              recordedAt: DateTime.utc(2026, 5, 2, 12, 0),
+              syncStatus: const Value('pending'),
+            ),
+          );
+
+      expect(await db.hasPendingSyncReadings(), isTrue);
+      expect(await db.watchPendingSyncCount().first, 1);
+
+      final period11Readings = await db.watchReadingsForPeriod(11).first;
+      expect(period11Readings, hasLength(1));
+      expect(period11Readings.single.clientReadingId, 'read-pending-1');
+
+      // Mark as synced -> no longer pending
+      await (db.update(db.readings)
+            ..where((r) => r.clientReadingId.equals('read-pending-1')))
+          .write(const ReadingsCompanion(syncStatus: Value('synced')));
+
+      expect(await db.hasPendingSyncReadings(), isFalse);
+      expect(await db.watchPendingSyncCount().first, 0);
+    });
+  });
+
+  group('BootstrapRepository — API fetch and DB ingestion', () {
+    test('fetches offline-bundle and meter-routes and persists them atomically', () async {
+      final mockDio = _MockDio();
+
+      when(
+        () => mockDio.get<Map<String, dynamic>>(
+          '/api/v1/tabwater/offline-bundle',
+          queryParameters: any(named: 'queryParameters'),
+        ),
+      ).thenAnswer(
+        (_) async => Response<Map<String, dynamic>>(
+          requestOptions: RequestOptions(path: '/api/v1/tabwater/offline-bundle'),
+          statusCode: 200,
+          data: _sampleBundleJson(),
+        ),
+      );
+
+      when(
+        () => mockDio.get<Map<String, dynamic>>(
+          '/api/v1/tabwater/meter-routes',
+        ),
+      ).thenAnswer(
+        (_) async => Response<Map<String, dynamic>>(
+          requestOptions: RequestOptions(path: '/api/v1/tabwater/meter-routes'),
+          statusCode: 200,
+          data: _sampleRoutesJson(),
+        ),
+      );
+
+      final repo = BootstrapRepository(dio: mockDio, database: db);
+      final result = await repo.fetchAndIngestBundle();
+
+      expect(result.meterCount, 2);
+      expect(result.routeCount, 2);
+      expect(result.periodCount, 2);
+      expect(await db.watchMeters().first, hasLength(2));
+      expect(await db.watchRoutes().first, hasLength(2));
+      expect(await db.getSyncState('last_bundle_at'), isNotNull);
+    });
+
+    test('BootstrapController transitions Idle -> Ready and handles DioException -> Error', () async {
+      final mockDio = _MockDio();
+      when(
+        () => mockDio.get<Map<String, dynamic>>(
+          '/api/v1/tabwater/offline-bundle',
+          queryParameters: any(named: 'queryParameters'),
+        ),
+      ).thenAnswer(
+        (_) async => Response<Map<String, dynamic>>(
+          requestOptions: RequestOptions(path: '/api/v1/tabwater/offline-bundle'),
+          statusCode: 200,
+          data: _sampleBundleJson(),
+        ),
+      );
+      when(
+        () => mockDio.get<Map<String, dynamic>>(
+          '/api/v1/tabwater/meter-routes',
+        ),
+      ).thenAnswer(
+        (_) async => Response<Map<String, dynamic>>(
+          requestOptions: RequestOptions(path: '/api/v1/tabwater/meter-routes'),
+          statusCode: 200,
+          data: _sampleRoutesJson(),
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          apiDioProvider.overrideWithValue(mockDio),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      expect(container.read(bootstrapControllerProvider), isA<BootstrapIdle>());
+
+      final res = await container
+          .read(bootstrapControllerProvider.notifier)
+          .refreshBundle();
+      expect(res, isNotNull);
+      expect(container.read(bootstrapControllerProvider), isA<BootstrapReady>());
+
+      // Simulate offline DioException
+      when(
+        () => mockDio.get<Map<String, dynamic>>(
+          '/api/v1/tabwater/offline-bundle',
+          queryParameters: any(named: 'queryParameters'),
+        ),
+      ).thenThrow(
+        DioException(
+          requestOptions: RequestOptions(path: '/api/v1/tabwater/offline-bundle'),
+          message: 'offline',
+        ),
+      );
+
+      final failed = await container
+          .read(bootstrapControllerProvider.notifier)
+          .refreshBundle();
+      expect(failed, isNull);
+      expect(container.read(bootstrapControllerProvider), isA<BootstrapError>());
+    });
+  });
+}

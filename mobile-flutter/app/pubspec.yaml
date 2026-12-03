@@ -45,6 +45,8 @@ dependencies:
   path: ^1.9.1
   billing_core:
     path: ../packages/billing_core
+  drift: ^2.28.0
+  sqlite3_flutter_libs: ^0.5.39
 
 dev_dependencies:
   flutter_test:
@@ -57,6 +59,8 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
   mocktail: ^1.0.5
+  drift_dev: ^2.28.0
+  build_runner: ^2.4.15
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
