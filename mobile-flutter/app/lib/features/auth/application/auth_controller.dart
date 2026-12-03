@@ -1,0 +1,134 @@
+import 'dart:async';
+
+import 'package:app/features/auth/data/keycloak_auth_repository.dart';
+import 'package:app/features/auth/data/secure_token_store.dart';
+import 'package:app/features/auth/domain/auth_models.dart';
+import 'package:app/features/auth/domain/auth_repository.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+final tokenStoreProvider = Provider<TokenStore>((ref) {
+  return SecureTokenStore();
+});
+
+final authRepositoryProvider = Provider<AuthRepository>((ref) {
+  return KeycloakAuthRepository();
+});
+
+final authControllerProvider = NotifierProvider<AuthController, AuthState>(
+  AuthController.new,
+);
+
+/// Riverpod controller managing Keycloak PKCE login, offline-safe single-flight
+/// refresh, and pending-sync guarded logout.
+class AuthController extends Notifier<AuthState> {
+  Future<AuthSession?>? _inFlightRefresh;
+
+  AuthRepository get _authRepository => ref.read(authRepositoryProvider);
+  TokenStore get _tokenStore => ref.read(tokenStoreProvider);
+
+  @override
+  AuthState build() => const AuthUnauthenticated();
+
+  /// Restores any previously persisted session from secure storage.
+  Future<void> restoreSession() async {
+    state = const AuthLoading();
+    final stored = await _tokenStore.readSession();
+    if (stored != null) {
+      state = AuthAuthenticated(stored);
+    } else {
+      state = const AuthUnauthenticated();
+    }
+  }
+
+  /// Launches Keycloak PKCE login and persists the resulting session.
+  Future<AuthSession?> login() async {
+    state = const AuthLoading();
+    try {
+      final session = await _authRepository.loginWithPkce();
+      await _tokenStore.writeSession(session);
+      state = AuthAuthenticated(session);
+      return session;
+    } on AuthFailure catch (failure) {
+      state = AuthUnauthenticated(lastFailure: failure);
+      return null;
+    }
+  }
+
+  /// Single-flight token refresh shared across concurrent 401 callers.
+  ///
+  /// CRITICAL offline rule:
+  /// - [NetworkOfflineFailure] MUST NOT log out the user or clear tokens so
+  ///   field staff can continue recording meters offline.
+  /// - [InvalidGrantFailure] clears tokens and transitions to
+  ///   [AuthUnauthenticated].
+  Future<AuthSession?> refreshSessionSingleFlight() {
+    final existing = _inFlightRefresh;
+    if (existing != null) {
+      return existing;
+    }
+
+    final future = _performRefresh();
+    _inFlightRefresh = future;
+    future.whenComplete(() {
+      if (identical(_inFlightRefresh, future)) {
+        _inFlightRefresh = null;
+      }
+    });
+    return future;
+  }
+
+  Future<AuthSession?> _performRefresh() async {
+    final currentSession = switch (state) {
+      AuthAuthenticated(:final session) => session,
+      _ => await _tokenStore.readSession(),
+    };
+
+    if (currentSession == null || currentSession.refreshToken.isEmpty) {
+      state = const AuthUnauthenticated();
+      return null;
+    }
+
+    try {
+      final refreshed =
+          await _authRepository.refreshSession(currentSession.refreshToken);
+      await _tokenStore.writeSession(refreshed);
+      state = AuthAuthenticated(refreshed);
+      return refreshed;
+    } on NetworkOfflineFailure {
+      // Keep AuthAuthenticated intact so offline meter reading continues.
+      state = AuthAuthenticated(currentSession);
+      return null;
+    } on InvalidGrantFailure catch (failure) {
+      await _tokenStore.clearSession();
+      state = AuthUnauthenticated(lastFailure: failure);
+      return null;
+    }
+  }
+
+  /// Logs out only when there are no pending unsynced meter readings.
+  ///
+  /// Throws [PendingSyncLogoutBlockedFailure] without clearing tokens if
+  /// [hasPendingSync] returns `true`.
+  Future<void> logout({
+    required Future<bool> Function() hasPendingSync,
+  }) async {
+    final pending = await hasPendingSync();
+    if (pending) {
+      throw const PendingSyncLogoutBlockedFailure();
+    }
+
+    final idToken = switch (state) {
+      AuthAuthenticated(:final session) => session.idToken,
+      _ => (await _tokenStore.readSession())?.idToken,
+    };
+
+    await _tokenStore.clearSession();
+    try {
+      await _authRepository.logoutRemote(idToken: idToken);
+    } on AuthFailure {
+      // Local session is already cleared; remote end-session is best-effort.
+    } finally {
+      state = const AuthUnauthenticated();
+    }
+  }
+}

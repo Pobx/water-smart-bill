@@ -137,7 +137,7 @@ flowchart TD
 
 | Pattern | ใช้ที่ไหน | เหตุผล |
 | :--- | :--- | :--- |
-| **Clean Architecture (lite) / Ports & Adapters** | ทั้งแอป — สอดคล้องกับ backend ที่เป็น Hexagonal (ADR 0005) | ทดสอบง่าย สลับ adapter (เช่น printer transport) ได้ |
+| **Clean Architecture + Vertical Slice Architecture** | ทั้งแอป — แต่ละ feature slice (`features/<slice>/`) แยกชั้น `presentation/application/domain/data` จบในตัวเอง สอดคล้อง Vertical Slice (React) และ Hexagonal (Go) ตาม ADR 0005 | ลด coupling ข้ามฟีเจอร์ ทดสอบแยก slice ได้ สลับ adapter (เช่น printer transport) ได้ง่าย |
 | **Feature-first modularization** | `features/<name>/{presentation,application,domain,data}` | สอดคล้อง Vertical Slice ฝั่ง React (ADR 0005) |
 | **Repository + Local-first (SSOT)** | `MeterRepository`, `ReadingRepository`, `RateRepository` | UI ไม่ขึ้นกับเครือข่าย |
 | **Transactional Outbox** | ตาราง `readings` (`sync_status`) ทำหน้าที่เป็น outbox | รับประกันไม่เสียข้อมูล + idempotent resend |

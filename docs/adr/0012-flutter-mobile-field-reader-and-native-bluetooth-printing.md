@@ -14,7 +14,7 @@ Proposed (วันที่ 2026-12-03) — อ้างอิง [Design Spec]
 
 ## Decision
 1. **Architecture & Patterns (`mobile-flutter/`):**
-   - ใช้ **Clean Architecture (lite) / Feature-first modularization** ขนานกับ Vertical Slice (React) และ Hexagonal Architecture (Go) ตาม [ADR 0005](0005-frontend-vertical-slice-and-backend-hexagonal-architecture.md)
+   - ใช้ **Clean Architecture + Vertical Slice Architecture** (`features/<slice>/{presentation,application,domain,data}` + barrel `<slice>.dart`) ขนานกับ Vertical Slice (React) และ Hexagonal Architecture (Go) ตาม [ADR 0005](0005-frontend-vertical-slice-and-backend-hexagonal-architecture.md)
    - ใช้ **Drift (SQLite + SQLCipher)** เป็น Single Source of Truth (Offline-First) พร้อม **Transactional Outbox** (`readings.sync_status`) และ `client_reading_id` (UUIDv4) สำหรับ idempotent sync
    - ใช้ **Riverpod (`AsyncNotifier` + codegen)** สำหรับ State Management & DI
    - แยกสูตรคำนวณค่าน้ำขั้นบันไดเป็น pure Dart package `mobile-flutter/packages/billing_core` ที่ตรวจสอบด้วย Golden Test Fixture ชุดเดียวกับ Go และ TypeScript (`backend-go/application/testdata/progressive_water_bill.golden.json`)

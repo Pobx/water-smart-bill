@@ -4,7 +4,7 @@
 
 **Goal:** พัฒนาแอป Flutter (Android 10+, `minSdk = 29`) สำหรับเจ้าหน้าที่จดมิเตอร์ภาคสนามแบบ Offline-First พร้อมการพิมพ์ใบแจ้งหนี้ผ่าน Bluetooth Classic SPP / BLE ที่รวดเร็ว และซิงค์ข้อมูลแบบ Idempotent กับ Go Backend
 
-**Architecture:** Clean Architecture (lite) + Feature-first modularization ภายใต้ `mobile-flutter/` โดยใช้ Drift (SQLite) เป็น Single Source of Truth + Transactional Outbox, Riverpod (`AsyncNotifier` + codegen) สำหรับ State/DI, `billing_core` (pure Dart) สำหรับสูตรคิดเงิน และ `thermal_printing` (Strategy + Queue) สำหรับการพิมพ์ ESC/POS
+**Architecture:** **Clean Architecture + Vertical Slice Architecture** ภายใต้ `mobile-flutter/` — แต่ละ Vertical Slice (`lib/features/<slice>/`) จบครบในตัวเอง (`domain/`, `application/`, `data/`, `presentation/` + barrel `<slice>.dart`) ใช้ร่วมกันเฉพาะ `core/` (Drift SQLite SSOT + Outbox, Dio, Router) และ `shared/ui/` (shadcn-inspired Design System) รวมถึง pure Dart packages `packages/billing_core` และ `packages/thermal_printing`
 
 **Tech Stack:** Flutter (Android 10+, `minSdk = 29`), Dart 3.10+, Riverpod, Drift (SQLite/SQLCipher), Dio, `go_router`, `flutter_appauth` (Keycloak PKCE), `esc_pos_utils_plus`, `print_bluetooth_thermal` / `flutter_blue_plus`, `google_mlkit_text_recognition`
 
