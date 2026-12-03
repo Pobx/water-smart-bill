@@ -2,7 +2,7 @@
 
 | | |
 | :--- | :--- |
-| **สถานะ** | In Review — ยืนยันแพลตฟอร์ม (`Android 10+`) แล้ว, รอผล Q1 (รุ่นเครื่องพิมพ์) และ Q4–Q8 |
+| **สถานะ** | Approved (Phase 1 MVP Implemented) — ยืนยัน **Q1 (58mm)**, **Q2 (Android)**, **Q3 (Android 10 / `minSdk = 29`)** แล้ว |
 | **วันที่** | 2026-12-03 |
 | **ผู้เขียน** | Solution Architect |
 | **ขอบเขต** | ออกแบบเท่านั้น (ยังไม่มีการเขียนโค้ด) |
@@ -934,7 +934,7 @@ mobile-flutter/
 
 | # | คำถาม | สถานะ / คำตอบ | ผลต่อดีไซน์ |
 | :-: | :--- | :--- | :--- |
-| Q1 | **เครื่องพิมพ์ที่ใช้อยู่รุ่นอะไร** (58/80mm, Classic หรือ BLE)? พิมพ์ภาษาไทยบนเว็บได้ถูกต้องไหม? | ⏳ **รอคำตอบอยู่** | กำหนด transport/renderer default และ scope ของ benchmark (ระหว่างรอ ให้ออกแบบ `PrinterTransport` + `ReceiptRenderer` รองรับทั้ง SPP/BLE และ Text/Raster ไว้ก่อน) |
+| Q1 | **เครื่องพิมพ์ที่ใช้อยู่รุ่นอะไร** (58/80mm, Classic หรือ BLE)? พิมพ์ภาษาไทยบนเว็บได้ถูกต้องไหม? | ✅ **58mm** *(กำลังยืนยันรุ่น/transport ปลีกย่อยตอนทดสอบหน้างาน)* | ล็อก default `paper_mm = 58` (**384 dots / 32 ตัวอักษรต่อบรรทัด / 48 bytes ต่อแถว raster**, ใบเสร็จ ~29 KB); คง `PrinterTransport` (SPP เป็นหลัก + BLE สำรอง) และ `AutoReceiptRenderer` (Text CP874 + Raster) รองรับผล capability test ตอน pair |
 | Q2 | เจ้าหน้าที่ใช้ **Android ล้วน** หรือมี iPhone ด้วย? | ✅ **Android เป็นหลัก** | ยืนยัน Phase 1 MVP โฟกัส **Android เท่านั้น** ใช้ **Classic SPP (RFCOMM)** เป็น transport หลัก (คง abstraction `PrinterTransport` + BLE ไว้สำหรับ Phase 3 iOS) |
 | Q3 | เวอร์ชัน Android ต่ำสุดและสเปกเครื่องของเจ้าหน้าที่? | ✅ **Android 10 (`minSdk = 29`)** | ใช้ได้ทั้ง `google_mlkit_text_recognition`, `sqlcipher_flutter_libs`, `local_auth` (BiometricPrompt), Android Keystore และ Scoped Storage ได้เต็มรูปแบบ; permission Bluetooth ต้องรองรับทั้ง Android 10–11 (`ACCESS_FINE_LOCATION`) และ Android 12+ (`BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`) |
 | Q4 | ออฟไลน์นานสุดกี่วัน? จำนวนมิเตอร์ต่อเจ้าหน้าที่? | ⏳ รอคำตอบ | ตั้งอายุ offline token, ขนาด DB, นโยบาย bundle |
