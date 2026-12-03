@@ -125,9 +125,10 @@ class AuthController extends Notifier<AuthState> {
     await _tokenStore.clearSession();
     try {
       await _authRepository.logoutRemote(idToken: idToken);
-    } on NetworkOfflineFailure {
+    } on AuthFailure {
       // Local session is already cleared; remote end-session is best-effort.
+    } finally {
+      state = const AuthUnauthenticated();
     }
-    state = const AuthUnauthenticated();
   }
 }

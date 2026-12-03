@@ -48,14 +48,34 @@ class AuthInterceptor extends QueuedInterceptor {
       return;
     }
 
-    final refreshed = await _refreshSession();
-    if (refreshed == null || refreshed.accessToken.isEmpty) {
+    final failedAuthHeader =
+        err.requestOptions.headers['Authorization'] as String?;
+
+    String? nextAccessToken;
+    try {
+      final latestToken = await _getAccessToken();
+      if (latestToken != null &&
+          latestToken.isNotEmpty &&
+          failedAuthHeader != 'Bearer $latestToken') {
+        nextAccessToken = latestToken;
+      } else {
+        final refreshed = await _refreshSession();
+        if (refreshed != null && refreshed.accessToken.isNotEmpty) {
+          nextAccessToken = refreshed.accessToken;
+        }
+      }
+    } catch (_) {
+      handler.next(err);
+      return;
+    }
+
+    if (nextAccessToken == null || nextAccessToken.isEmpty) {
       handler.next(err);
       return;
     }
 
     final retryHeaders = Map<String, dynamic>.from(err.requestOptions.headers)
-      ..['Authorization'] = 'Bearer ${refreshed.accessToken}';
+      ..['Authorization'] = 'Bearer $nextAccessToken';
     final retryExtra = Map<String, dynamic>.from(err.requestOptions.extra)
       ..[_retriedExtraKey] = true;
 

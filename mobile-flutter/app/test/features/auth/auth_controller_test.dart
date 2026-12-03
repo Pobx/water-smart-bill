@@ -294,6 +294,28 @@ void main() {
       verify(() => mockRepo.logoutRemote(idToken: initialSession.idToken))
           .called(1);
     });
+
+    test(
+        'logout still transitions to AuthUnauthenticated when logoutRemote throws CancelledFailure',
+        () async {
+      when(() => mockStore.readSession())
+          .thenAnswer((_) async => initialSession);
+      when(() => mockStore.clearSession()).thenAnswer((_) async {});
+      when(() => mockRepo.logoutRemote(idToken: initialSession.idToken))
+          .thenThrow(const CancelledFailure('Browser dismissed'));
+
+      final container = createContainer();
+      final controller = container.read(authControllerProvider.notifier);
+      await controller.restoreSession();
+
+      await controller.logout(hasPendingSync: () async => false);
+
+      expect(
+        container.read(authControllerProvider),
+        isA<AuthUnauthenticated>(),
+      );
+      verify(() => mockStore.clearSession()).called(1);
+    });
   });
 
   group('AuthInterceptor', () {
@@ -375,6 +397,52 @@ void main() {
 
       expect(refreshCalls, equals(1));
       expect(requestCalls, equals(2));
+    });
+
+    test(
+        'concurrent 401 requests trigger refreshSession only once and both replay with refreshed token',
+        () async {
+      var currentToken = initialSession.accessToken;
+      var refreshCalls = 0;
+      final firstTwoArrived = Completer<void>();
+      var initialArrivals = 0;
+
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.watersmartbill.go.th'));
+      dio.httpClientAdapter = FakeAdapter((options) async {
+        final auth = options.headers['Authorization'] as String?;
+        if (auth == 'Bearer ${initialSession.accessToken}') {
+          initialArrivals++;
+          if (initialArrivals == 2 && !firstTwoArrived.isCompleted) {
+            firstTwoArrived.complete();
+          }
+          await firstTwoArrived.future;
+          return ResponseBody.fromString('{"error":"unauthorized"}', 401);
+        }
+        if (auth == 'Bearer ${refreshedSession.accessToken}') {
+          return ResponseBody.fromString('{"ok":true}', 200);
+        }
+        return ResponseBody.fromString('{"error":"unexpected"}', 500);
+      });
+
+      dio.interceptors.add(
+        AuthInterceptor(
+          dio: dio,
+          getAccessToken: () async => currentToken,
+          refreshSession: () async {
+            refreshCalls++;
+            currentToken = refreshedSession.accessToken;
+            return refreshedSession;
+          },
+        ),
+      );
+
+      final responses = await Future.wait([
+        dio.get<String>('/api/v1/routes'),
+        dio.get<String>('/api/v1/households'),
+      ]);
+
+      expect(responses.map((r) => r.statusCode), everyElement(equals(200)));
+      expect(refreshCalls, equals(1));
     });
   });
 
