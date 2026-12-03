@@ -1,0 +1,5 @@
+{
+  "API_BASE_URL": "https://api.example.go.th",
+  "KEYCLOAK_ISSUER": "https://auth.example.go.th/realms/water-smart-bill",
+  "DEV_DEMO_TOKEN": ""
+}
