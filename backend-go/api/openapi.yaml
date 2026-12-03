@@ -317,6 +317,18 @@ paths:
           description: รายการสถานะการจดมิเตอร์ (`{"items": [...]}`)
         '400':
           description: พารามิเตอร์ไม่ถูกต้อง
+  /api/v1/tabwater/readings/photo:
+    post:
+      summary: อัปโหลดรูปถ่ายหน้าปัดมิเตอร์น้ำ (multipart/form-data, JPG/PNG/WebP ≤ 5MB, Staff/Admin)
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: อัปโหลดสำเร็จ คืน `{"photo_url", "mime_type", "size_bytes"}`
+        '400':
+          description: ไฟล์ไม่ถูกต้องหรือขนาดเกิน 5MB
+        '403':
+          description: Forbidden (Staff/Admin only)
   /api/v1/tabwater/rate-configs/{id}:
     put:
       summary: แก้ไข VAT, ค่ารักษามิเตอร์ และขั้นบันไดอัตราค่าน้ำ (Admin เท่านั้น)

@@ -709,12 +709,59 @@ func (h *WaterBillRestHandler) GetCollectionReport(c echo.Context) error {
 	return c.JSON(http.StatusOK, report)
 }
 
-const maxIncidentPhotoBytes = 10 * 1024 * 1024
+const (
+	maxIncidentPhotoBytes = 10 * 1024 * 1024
+	maxMeterPhotoBytes    = 5 * 1024 * 1024
+)
 
 var incidentPhotoMIMEExt = map[string]string{
 	"image/jpeg": ".jpg",
 	"image/png":  ".png",
 	"image/webp": ".webp",
+}
+
+func (h *WaterBillRestHandler) UploadMeterReadingPhoto(c echo.Context) error {
+	fileHeader, err := c.FormFile("photo")
+	if err != nil || fileHeader == nil {
+		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "photo file is required")
+	}
+	if fileHeader.Size <= 0 || fileHeader.Size > maxMeterPhotoBytes {
+		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "photo file size must be between 1B and 5MB")
+	}
+	src, err := fileHeader.Open()
+	if err != nil {
+		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "cannot read uploaded file")
+	}
+	defer src.Close()
+
+	data, err := io.ReadAll(io.LimitReader(src, maxMeterPhotoBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxMeterPhotoBytes {
+		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "photo file size must be between 1B and 5MB")
+	}
+	detectedMIME := http.DetectContentType(data)
+	ext, ok := incidentPhotoMIMEExt[detectedMIME]
+	if !ok {
+		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid file type")
+	}
+
+	fileID, err := generateUUIDv4()
+	if err != nil {
+		return WriteProblem(c, http.StatusInternalServerError, "Storage Error", "failed to generate filename")
+	}
+	metersDir := filepath.Join(h.UploadDir, "meters")
+	if err := os.MkdirAll(metersDir, 0o755); err != nil {
+		return WriteProblem(c, http.StatusInternalServerError, "Storage Error", "failed to prepare upload directory")
+	}
+	filename := fileID + ext
+	if err := os.WriteFile(filepath.Join(metersDir, filename), data, 0o644); err != nil {
+		return WriteProblem(c, http.StatusInternalServerError, "Storage Error", "failed to save photo")
+	}
+
+	return c.JSON(http.StatusCreated, map[string]any{
+		"photo_url":  "/uploads/meters/" + filename,
+		"mime_type":  detectedMIME,
+		"size_bytes": len(data),
+	})
 }
 
 func generateUUIDv4() (string, error) {
