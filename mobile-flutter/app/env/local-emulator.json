@@ -1,0 +1,5 @@
+{
+  "API_BASE_URL": "http://10.0.2.2:8080",
+  "KEYCLOAK_ISSUER": "http://10.0.2.2:8081/realms/water-smart-bill",
+  "DEV_DEMO_TOKEN": "demo-jwt-role-tabwater_staff-local"
+}

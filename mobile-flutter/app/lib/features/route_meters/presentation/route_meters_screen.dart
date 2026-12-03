@@ -1,4 +1,5 @@
 import 'package:app/core/db/app_database.dart';
+import 'package:app/features/bootstrap/bootstrap.dart';
 import 'package:app/features/route_meters/application/route_meters_controller.dart';
 import 'package:app/features/route_meters/domain/route_meter_item.dart';
 import 'package:app/shared/ui/shared_ui.dart';
@@ -36,10 +37,34 @@ class _RouteMetersScreenState extends ConsumerState<RouteMetersScreen> {
     super.dispose();
   }
 
+  Future<void> _handleBootstrapRefresh() async {
+    final result =
+        await ref.read(bootstrapControllerProvider.notifier).refreshBundle();
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (result != null) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'โหลดข้อมูลสำเร็จ: ${result.meterCount} มิเตอร์, ${result.routeCount} สายจด',
+          ),
+        ),
+      );
+    } else {
+      final state = ref.read(bootstrapControllerProvider);
+      final msg = state is BootstrapError
+          ? state.message
+          : 'ไม่สามารถดาวน์โหลดข้อมูลจากเซิร์ฟเวอร์ได้';
+      messenger.showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = AppColorTokens.of(context);
     final vm = ref.watch(routeMetersViewModelProvider);
+    final isBootstrapping =
+        ref.watch(bootstrapControllerProvider) is BootstrapLoading;
 
     final activeItems = vm.activeTab == RouteMetersTab.pending
         ? vm.pendingItems
@@ -50,6 +75,18 @@ class _RouteMetersScreenState extends ConsumerState<RouteMetersScreen> {
       appBar: AppBar(
         title: const Text('สายจดมิเตอร์'),
         actions: [
+          IconButton(
+            key: const Key('bootstrap_refresh_button'),
+            tooltip: 'โหลดข้อมูลสายจดจากเซิร์ฟเวอร์',
+            onPressed: isBootstrapping ? null : _handleBootstrapRefresh,
+            icon: isBootstrapping
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.cloud_download_outlined),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: AppSpacing.lg),
             child: _SyncStatusBadge(pendingCount: vm.pendingSyncCount),
