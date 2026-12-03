@@ -97,6 +97,23 @@ class _MockAuthRepository extends Mock implements AuthRepository {}
 
 class _MockTokenStore extends Mock implements TokenStore {}
 
+class _RecordingBackgroundScheduler implements BackgroundSyncScheduler {
+  final List<Duration> periodicFrequencies = [];
+  final List<Duration> scheduledRetries = [];
+
+  @override
+  Future<void> registerPeriodicSync({
+    Duration frequency = const Duration(minutes: 15),
+  }) async {
+    periodicFrequencies.add(frequency);
+  }
+
+  @override
+  Future<void> scheduleRetry(Duration delay) async {
+    scheduledRetries.add(delay);
+  }
+}
+
 Future<void> _insertPendingReading(
   AppDatabase db, {
   required String clientReadingId,
@@ -562,6 +579,144 @@ void main() {
             .logout(hasPendingSync: db.hasPendingSyncReadings);
 
         verify(() => mockTokenStore.clearSession()).called(1);
+      },
+    );
+
+    test(
+      'stops after 1 HTTP POST and returns backoff when 200 response omits an invoice',
+      () async {
+        await _insertPendingReading(
+          db,
+          clientReadingId: 'read-omitted',
+          syncAttempts: 0,
+        );
+
+        final scheduler = _RecordingBackgroundScheduler();
+        final adapter = _MockHttpClientAdapter((options, captured) async {
+          return _jsonResponse({
+            'total_received': 1,
+            'synced_count': 0,
+            'invoices': <dynamic>[],
+          });
+        });
+
+        final engine = SyncEngine(
+          database: db,
+          dio: _createTestDio(adapter),
+          backgroundScheduler: scheduler,
+        );
+
+        final result = await engine.syncPending();
+
+        // Must stop after 1 POST instead of looping forever.
+        expect(adapter.requests, hasLength(1));
+        expect(result.nextBackoff, const Duration(seconds: 5));
+        expect(result.pendingRemaining, 1);
+        expect(scheduler.scheduledRetries, [const Duration(seconds: 5)]);
+
+        final row = await (db.select(db.readings)
+              ..where((r) => r.clientReadingId.equals('read-omitted')))
+            .getSingle();
+        expect(row.syncStatus, 'pending');
+        expect(row.syncAttempts, 1);
+        expect(row.lastError, isNotNull);
+      },
+    );
+
+    test(
+      'self-heals stale syncing rows at run start and reverts syncing on non-DioException errors',
+      () async {
+        // Seed a crash-interrupted row stuck in 'syncing'.
+        await _insertPendingReading(
+          db,
+          clientReadingId: 'read-stale-syncing',
+          syncStatus: 'syncing',
+        );
+
+        final adapter = _MockHttpClientAdapter((options, captured) async {
+          return _jsonResponse({
+            'total_received': 1,
+            'synced_count': 1,
+            'invoices': [
+              {
+                'id': 910,
+                'client_reading_id': 'read-stale-syncing',
+                'totalpaid': 69.55,
+              },
+            ],
+          });
+        });
+
+        final engine = SyncEngine(
+          database: db,
+          dio: _createTestDio(adapter),
+        );
+
+        final healedResult = await engine.syncPending();
+        expect(healedResult.syncedCount, 1);
+
+        final healedRow = await (db.select(db.readings)
+              ..where((r) => r.clientReadingId.equals('read-stale-syncing')))
+            .getSingle();
+        expect(healedRow.syncStatus, 'synced');
+
+        // Now verify a non-DioException (FormatException) reverts 'syncing' -> 'pending'.
+        await _insertPendingReading(
+          db,
+          clientReadingId: 'read-format-error',
+          meterId: 109,
+          syncStatus: 'pending',
+        );
+
+        final scheduler = _RecordingBackgroundScheduler();
+        final throwingAdapter = _MockHttpClientAdapter((options, captured) async {
+          throw const FormatException('malformed response');
+        });
+
+        final failingEngine = SyncEngine(
+          database: db,
+          dio: _createTestDio(throwingAdapter),
+          backgroundScheduler: scheduler,
+        );
+
+        final errResult = await failingEngine.syncPending();
+        expect(errResult.nextBackoff, const Duration(seconds: 5));
+        expect(scheduler.scheduledRetries, [const Duration(seconds: 5)]);
+
+        final revertedRow = await (db.select(db.readings)
+              ..where((r) => r.clientReadingId.equals('read-format-error')))
+            .getSingle();
+        expect(revertedRow.syncStatus, 'pending');
+        expect(revertedRow.syncAttempts, 1);
+        expect(revertedRow.lastError, isNotNull);
+      },
+    );
+
+    test(
+      'syncEngineProvider wires backgroundSyncSchedulerProvider and invokes scheduleRetry on 5xx',
+      () async {
+        await _insertPendingReading(
+          db,
+          clientReadingId: 'read-scheduler-5xx',
+        );
+
+        final scheduler = _RecordingBackgroundScheduler();
+        final adapter = _MockHttpClientAdapter((options, captured) async {
+          return _jsonResponse({'title': 'Server Error'}, statusCode: 500);
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            apiDioProvider.overrideWithValue(_createTestDio(adapter)),
+            backgroundSyncSchedulerProvider.overrideWithValue(scheduler),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final result = await container.read(syncEngineProvider).syncPending();
+        expect(result.nextBackoff, const Duration(seconds: 5));
+        expect(scheduler.scheduledRetries, [const Duration(seconds: 5)]);
       },
     );
   });

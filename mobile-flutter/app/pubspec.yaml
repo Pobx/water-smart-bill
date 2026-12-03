@@ -49,6 +49,7 @@ dependencies:
     path: ../packages/thermal_printing
   drift: ^2.28.0
   sqlite3_flutter_libs: ^0.5.39
+  workmanager: ^0.10.10
 
 dev_dependencies:
   flutter_test:

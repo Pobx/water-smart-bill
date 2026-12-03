@@ -6,7 +6,9 @@ import 'package:app/core/db/app_database.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:workmanager/workmanager.dart';
 
 /// Maximum number of readings sent per idempotent batch sync request.
 const int kSyncBatchSize = 50;
@@ -85,6 +87,60 @@ abstract interface class BackgroundSyncScheduler {
   Future<void> scheduleRetry(Duration delay);
 }
 
+/// WorkManager task identifiers for background reading synchronization.
+abstract final class SyncBackgroundTasks {
+  static const String periodicUniqueName = 'water_smart_bill_periodic_sync';
+  static const String retryUniqueName = 'water_smart_bill_retry_sync';
+  static const String taskName = 'syncPendingReadings';
+}
+
+/// [BackgroundSyncScheduler] backed by Flutter's `workmanager` plugin.
+///
+/// Safely degrades to a no-op when invoked in headless VM test environments
+/// where platform channels are unavailable.
+class WorkmanagerSyncScheduler implements BackgroundSyncScheduler {
+  WorkmanagerSyncScheduler({Workmanager? workmanager})
+      : _workmanager = workmanager ?? Workmanager();
+
+  final Workmanager _workmanager;
+
+  @override
+  Future<void> registerPeriodicSync({
+    Duration frequency = const Duration(minutes: 15),
+  }) async {
+    try {
+      await _workmanager.registerPeriodicTask(
+        SyncBackgroundTasks.periodicUniqueName,
+        SyncBackgroundTasks.taskName,
+        frequency: frequency,
+        existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+        constraints: Constraints(networkType: NetworkType.connected),
+      );
+    } on MissingPluginException {
+      // Platform channel unavailable (e.g., headless unit tests).
+    } on UnsupportedError {
+      // Platform not supported by WorkManager.
+    }
+  }
+
+  @override
+  Future<void> scheduleRetry(Duration delay) async {
+    try {
+      await _workmanager.registerOneOffTask(
+        SyncBackgroundTasks.retryUniqueName,
+        SyncBackgroundTasks.taskName,
+        initialDelay: delay,
+        existingWorkPolicy: ExistingWorkPolicy.replace,
+        constraints: Constraints(networkType: NetworkType.connected),
+      );
+    } on MissingPluginException {
+      // Platform channel unavailable (e.g., headless unit tests).
+    } on UnsupportedError {
+      // Platform not supported by WorkManager.
+    }
+  }
+}
+
 /// Offline-first outbox sync engine:
 /// 1. Uploads pending meter photos (`POST /api/v1/tabwater/readings/photo`).
 /// 2. Batches pending readings (`<= 50`, ordered `recordedAt ASC`) and posts
@@ -144,6 +200,12 @@ class SyncEngine {
     var failedCount = 0;
     Duration? nextBackoff;
     String? lastError;
+
+    // Self-heal any stale 'syncing' rows left behind by a prior crash or killed
+    // process. Safe here because _inFlightSync guarantees single-flight access.
+    await (_db.update(_db.readings)
+          ..where((r) => r.syncStatus.equals('syncing')))
+        .write(const ReadingsCompanion(syncStatus: Value('pending')));
 
     // Step 1: Upload pending photos before syncing their readings.
     final pendingPhotos = await (_db.select(_db.readings)
@@ -307,10 +369,18 @@ class SyncEngine {
         final invoiceByClientId = _parseInvoicesByClientId(response.data);
 
         // Step 3: Match response invoices by client_reading_id.
+        var matchedInBatch = 0;
+        var hasUnmatched = false;
+        var unmatchedMaxAttempts = 1;
         await _db.transaction(() async {
           for (final reading in batch) {
             final inv = invoiceByClientId[reading.clientReadingId];
             if (inv == null) {
+              hasUnmatched = true;
+              final nextAttempts = reading.syncAttempts + 1;
+              if (nextAttempts > unmatchedMaxAttempts) {
+                unmatchedMaxAttempts = nextAttempts;
+              }
               await (_db.update(_db.readings)
                     ..where(
                       (r) => r.clientReadingId.equals(reading.clientReadingId),
@@ -318,8 +388,10 @@ class SyncEngine {
                   .write(
                 ReadingsCompanion(
                   syncStatus: const Value('pending'),
-                  syncAttempts: Value(reading.syncAttempts + 1),
-                  lastError: const Value('ไม่พบข้อมูลใบแจ้งหนี้ตอบกลับจากเซิร์ฟเวอร์'),
+                  syncAttempts: Value(nextAttempts),
+                  lastError: const Value(
+                    'ไม่พบข้อมูลใบแจ้งหนี้ตอบกลับจากเซิร์ฟเวอร์',
+                  ),
                 ),
               );
               continue;
@@ -346,6 +418,7 @@ class SyncEngine {
               ),
             );
 
+            matchedInBatch++;
             if (hasDiff) {
               syncedWithDiffCount++;
             } else {
@@ -354,11 +427,22 @@ class SyncEngine {
           }
 
           // Step 6: Persist last_sync_at after a successful batch.
-          await _db.setSyncState(
-            SyncStateKeys.lastSyncAt,
-            _now().toUtc().toIso8601String(),
-          );
+          if (matchedInBatch > 0) {
+            await _db.setSyncState(
+              SyncStateKeys.lastSyncAt,
+              _now().toUtc().toIso8601String(),
+            );
+          }
         });
+
+        // Break with backoff if the server omitted any reading in this batch
+        // so we never spin in an unbounded re-POST loop.
+        if (hasUnmatched) {
+          lastError = 'ไม่พบข้อมูลใบแจ้งหนี้ตอบกลับจากเซิร์ฟเวอร์';
+          nextBackoff = computeSyncBackoff(unmatchedMaxAttempts);
+          await _backgroundScheduler?.scheduleRetry(nextBackoff);
+          break;
+        }
       } on DioException catch (e) {
         final statusCode = e.response?.statusCode;
         final errorMessage = _sanitizeDioError(e);
@@ -408,6 +492,34 @@ class SyncEngine {
           await _backgroundScheduler?.scheduleRetry(nextBackoff);
           break;
         }
+      } catch (_) {
+        // Non-DioException (e.g., FormatException / TypeError): never leave
+        // rows stuck in 'syncing'; revert to 'pending' and schedule backoff.
+        const errorMessage = 'เกิดข้อผิดพลาดระหว่างประมวลผลข้อมูลซิงค์';
+        lastError = errorMessage;
+        var maxAttempts = 1;
+        await _db.transaction(() async {
+          for (final reading in batch) {
+            final nextAttempts = reading.syncAttempts + 1;
+            if (nextAttempts > maxAttempts) {
+              maxAttempts = nextAttempts;
+            }
+            await (_db.update(_db.readings)
+                  ..where(
+                    (r) => r.clientReadingId.equals(reading.clientReadingId),
+                  ))
+                .write(
+              ReadingsCompanion(
+                syncStatus: const Value('pending'),
+                syncAttempts: Value(nextAttempts),
+                lastError: const Value(errorMessage),
+              ),
+            );
+          }
+        });
+        nextBackoff = computeSyncBackoff(maxAttempts);
+        await _backgroundScheduler?.scheduleRetry(nextBackoff);
+        break;
       }
     }
 

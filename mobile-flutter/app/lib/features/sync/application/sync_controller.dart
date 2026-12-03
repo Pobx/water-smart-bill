@@ -14,12 +14,22 @@ const Set<String> kSyncQueueVisibleStatuses = {
   'synced_with_diff',
 };
 
-/// Application-wide [SyncEngine] provider backed by [appDatabaseProvider] and
-/// [apiDioProvider].
+/// Background sync scheduler provider backed by [WorkmanagerSyncScheduler].
+///
+/// Override in tests to record scheduled retries without platform channels.
+final backgroundSyncSchedulerProvider = Provider<BackgroundSyncScheduler>((
+  ref,
+) {
+  return WorkmanagerSyncScheduler();
+});
+
+/// Application-wide [SyncEngine] provider backed by [appDatabaseProvider],
+/// [apiDioProvider], and [backgroundSyncSchedulerProvider].
 final syncEngineProvider = Provider<SyncEngine>((ref) {
   return SyncEngine(
     database: ref.watch(appDatabaseProvider),
     dio: ref.watch(apiDioProvider),
+    backgroundScheduler: ref.watch(backgroundSyncSchedulerProvider),
   );
 });
 
