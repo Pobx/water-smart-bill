@@ -1,0 +1,151 @@
+import 'package:app/core/db/app_database.dart';
+import 'package:app/core/db/database_provider.dart';
+import 'package:app/core/sync/sync_engine.dart';
+import 'package:app/features/bootstrap/application/bootstrap_controller.dart';
+import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+/// Statuses displayed in the Sync Queue screen.
+const Set<String> kSyncQueueVisibleStatuses = {
+  'pending',
+  'syncing',
+  'failed',
+  'synced_with_diff',
+};
+
+/// Application-wide [SyncEngine] provider backed by [appDatabaseProvider] and
+/// [apiDioProvider].
+final syncEngineProvider = Provider<SyncEngine>((ref) {
+  return SyncEngine(
+    database: ref.watch(appDatabaseProvider),
+    dio: ref.watch(apiDioProvider),
+  );
+});
+
+/// Reactive stream of readings relevant to the sync queue (`pending`,
+/// `syncing`, `failed`, and `synced_with_diff`), newest first.
+final syncQueueReadingsProvider = StreamProvider<List<Reading>>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return (db.select(db.readings)
+        ..where((r) => r.syncStatus.isIn(kSyncQueueVisibleStatuses))
+        ..orderBy([(r) => OrderingTerm.desc(r.recordedAt)]))
+      .watch();
+});
+
+/// Reactive stream of meters keyed by `meterId` for enriching sync queue cards.
+final syncQueueMeterMapProvider = StreamProvider<Map<int, Meter>>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return db.watchMeters().map(
+        (items) => {for (final meter in items) meter.meterId: meter},
+      );
+});
+
+/// Reactive stream of the last successful sync timestamp from `sync_state`.
+final lastSyncAtProvider = StreamProvider<DateTime?>((ref) {
+  final db = ref.watch(appDatabaseProvider);
+  return (db.select(db.syncStates)
+        ..where((s) => s.key.equals(SyncStateKeys.lastSyncAt)))
+      .watchSingleOrNull()
+      .map((row) => row == null ? null : DateTime.tryParse(row.value));
+});
+
+/// UI state for [SyncController].
+@immutable
+class SyncUiState {
+  const SyncUiState({
+    this.isSyncing = false,
+    this.lastResult,
+    this.nextBackoff,
+    this.errorMessage,
+  });
+
+  final bool isSyncing;
+  final SyncRunResult? lastResult;
+  final Duration? nextBackoff;
+  final String? errorMessage;
+
+  SyncUiState copyWith({
+    bool? isSyncing,
+    SyncRunResult? lastResult,
+    Duration? nextBackoff,
+    bool clearNextBackoff = false,
+    String? errorMessage,
+    bool clearErrorMessage = false,
+  }) {
+    return SyncUiState(
+      isSyncing: isSyncing ?? this.isSyncing,
+      lastResult: lastResult ?? this.lastResult,
+      nextBackoff: clearNextBackoff ? null : (nextBackoff ?? this.nextBackoff),
+      errorMessage:
+          clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
+    );
+  }
+}
+
+final syncControllerProvider = NotifierProvider<SyncController, SyncUiState>(
+  SyncController.new,
+);
+
+/// Riverpod controller coordinating manual sync runs and failed-item retries.
+class SyncController extends Notifier<SyncUiState> {
+  SyncEngine get _engine => ref.read(syncEngineProvider);
+  AppDatabase get _db => ref.read(appDatabaseProvider);
+
+  @override
+  SyncUiState build() => const SyncUiState();
+
+  /// Triggers an immediate single-flight sync run.
+  Future<SyncRunResult> syncNow() async {
+    state = state.copyWith(
+      isSyncing: true,
+      clearErrorMessage: true,
+    );
+
+    try {
+      final result = await _engine.syncPending();
+      state = state.copyWith(
+        isSyncing: false,
+        lastResult: result,
+        nextBackoff: result.nextBackoff,
+        clearNextBackoff: result.nextBackoff == null,
+        errorMessage: result.lastError,
+        clearErrorMessage: result.lastError == null,
+      );
+      return result;
+    } catch (_) {
+      const fallbackError = 'เกิดข้อผิดพลาดระหว่างการซิงค์ข้อมูล';
+      state = state.copyWith(
+        isSyncing: false,
+        errorMessage: fallbackError,
+      );
+      return const SyncRunResult(lastError: fallbackError);
+    }
+  }
+
+  /// Resets a failed reading (and failed photo upload, if any) back to
+  /// `pending` and immediately triggers [syncNow].
+  Future<SyncRunResult> retryFailedReading(String clientReadingId) async {
+    final existing = await (_db.select(_db.readings)
+          ..where((r) => r.clientReadingId.equals(clientReadingId)))
+        .getSingleOrNull();
+
+    if (existing != null && existing.syncStatus == 'failed') {
+      final shouldRetryPhoto = existing.photoStatus == 'failed' &&
+          (existing.photoLocalPath?.trim().isNotEmpty ?? false);
+      await (_db.update(_db.readings)
+            ..where((r) => r.clientReadingId.equals(clientReadingId)))
+          .write(
+        ReadingsCompanion(
+          syncStatus: const Value('pending'),
+          photoStatus: shouldRetryPhoto
+              ? const Value('pending')
+              : const Value.absent(),
+          lastError: const Value(null),
+        ),
+      );
+    }
+
+    return syncNow();
+  }
+}

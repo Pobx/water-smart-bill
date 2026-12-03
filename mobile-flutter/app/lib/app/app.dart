@@ -2,6 +2,7 @@ import 'package:app/features/auth/auth.dart';
 import 'package:app/features/printing/printing.dart';
 import 'package:app/features/reading/reading.dart';
 import 'package:app/features/route_meters/route_meters.dart';
+import 'package:app/features/sync/sync.dart';
 import 'package:app/shared/ui/shared_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -57,6 +58,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/settings/printer',
         builder: (context, state) => const PrinterSettingsScreen(),
+      ),
+      GoRoute(
+        path: '/sync',
+        builder: (context, state) => const SyncQueueScreen(),
       ),
     ],
   );
