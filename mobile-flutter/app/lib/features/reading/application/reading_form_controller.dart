@@ -63,10 +63,17 @@ class ReadingFormController extends Notifier<ReadingFormState> {
     }
   }
 
+  ReadingEditing? get _activeEditing => switch (state) {
+        ReadingEditing e => e,
+        ReadingFailed(:final previousEditing) => previousEditing,
+        _ => null,
+      };
+
   /// Appends a single keypad character (`0`–`9` or `.`) to the current input.
+  /// Also recovers smoothly from [ReadingFailed] when `previousEditing` is set.
   void appendKey(String key) {
-    final current = state;
-    if (current is! ReadingEditing) return;
+    final current = _activeEditing;
+    if (current == null) return;
 
     final text = current.inputText;
     if (text.length >= _maxInputLength) return;
@@ -93,19 +100,26 @@ class ReadingFormController extends Notifier<ReadingFormState> {
   }
 
   /// Removes the last character from the current input.
+  /// Also recovers smoothly from [ReadingFailed] when `previousEditing` is set.
   void backspace() {
-    final current = state;
-    if (current is! ReadingEditing) return;
-    if (current.inputText.isEmpty) return;
+    final current = _activeEditing;
+    if (current == null) return;
+    if (current.inputText.isEmpty) {
+      if (state is ReadingFailed) {
+        state = current;
+      }
+      return;
+    }
 
     final next = current.inputText.substring(0, current.inputText.length - 1);
     state = _buildEditingState(context: current.context, inputText: next);
   }
 
   /// Replaces the input text directly (useful for OCR pre-fill or tests).
+  /// Also recovers smoothly from [ReadingFailed] when `previousEditing` is set.
   void setInputText(String value) {
-    final current = state;
-    if (current is! ReadingEditing) return;
+    final current = _activeEditing;
+    if (current == null) return;
 
     state = _buildEditingState(
       context: current.context,
@@ -121,12 +135,13 @@ class ReadingFormController extends Notifier<ReadingFormState> {
   /// Commits the reading (and optional queued print job) inside a single Drift
   /// transaction and transitions immediately to [ReadingSaved] without waiting
   /// for Bluetooth printing or network sync.
+  /// Also allows retrying directly from [ReadingFailed] when `previousEditing` is set.
   Future<ReadingSaved?> save({
     required bool enqueuePrint,
     String recordedBy = '',
   }) async {
-    final current = state;
-    if (current is! ReadingEditing) return null;
+    final current = _activeEditing;
+    if (current == null) return null;
     if (!current.canSave) return null;
 
     final currentMeter = current.parsedCurrentMeter!;

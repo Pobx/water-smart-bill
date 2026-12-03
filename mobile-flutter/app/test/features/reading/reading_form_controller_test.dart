@@ -6,6 +6,8 @@ import 'package:app/core/db/database_provider.dart';
 import 'package:app/features/bootstrap/bootstrap.dart';
 import 'package:app/features/reading/reading.dart';
 import 'package:app/shared/ui/shared_ui.dart';
+import 'package:billing_core/billing_core.dart' as billing;
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -395,6 +397,216 @@ void main() {
       expect(readingRows.single.syncStatus, 'pending');
       expect(printJobRows, isEmpty);
     });
+
+    test(
+        'recovers smoothly from ReadingFailed(previousEditing) on keypad edit and retries save',
+        () async {
+      await _seedReadingTestData(db);
+
+      final failOnceRepo = _FailOnceReadingRepository(db);
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          readingRepositoryProvider.overrideWithValue(failOnceRepo),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final sub = container.listen(
+        readingFormControllerProvider(101),
+        (_, _) {},
+      );
+      addTearDown(sub.close);
+
+      final controller = container.read(
+        readingFormControllerProvider(101).notifier,
+      );
+      await controller.load();
+
+      controller.setInputText('135');
+
+      // First save fails -> ReadingFailed with previousEditing preserved
+      final firstAttempt = await controller.save(enqueuePrint: false);
+      expect(firstAttempt, isNull);
+      final failedState = container.read(readingFormControllerProvider(101));
+      expect(failedState, isA<ReadingFailed>());
+      expect((failedState as ReadingFailed).previousEditing, isNotNull);
+
+      // Keypad edits should recover cleanly back into ReadingEditing
+      controller.backspace();
+      controller.appendKey('6');
+      final recovered = container.read(readingFormControllerProvider(101));
+      expect(recovered, isA<ReadingEditing>());
+      expect((recovered as ReadingEditing).inputText, '136');
+
+      // Trigger another failure then retry save() directly from ReadingFailed
+      failOnceRepo.failNextSave = true;
+      final secondFail = await controller.save(enqueuePrint: false);
+      expect(secondFail, isNull);
+      expect(
+        container.read(readingFormControllerProvider(101)),
+        isA<ReadingFailed>(),
+      );
+
+      final retrySaved = await controller.save(enqueuePrint: false);
+      expect(retrySaved, isNotNull);
+      expect(retrySaved!.currentMeter, 136.0);
+      expect(
+        container.read(readingFormControllerProvider(101)),
+        isA<ReadingSaved>(),
+      );
+    });
+  });
+
+  group('ReadingRepository overwrite protection', () {
+    test('rejects overwriting an already-synced reading (synced & synced_with_diff)',
+        () async {
+      await _seedReadingTestData(db);
+      final repo = ReadingRepository(db);
+      final ctx101 = await repo.loadContext(101);
+      final ctx102 = await repo.loadContext(102);
+
+      await db.into(db.readings).insert(
+            ReadingsCompanion.insert(
+              clientReadingId: 'synced-101-id',
+              meterId: 101,
+              periodId: 11,
+              invNo: const Value('INV-052569-TW-00101'),
+              lastMeter: 120.0,
+              currentMeter: 130.0,
+              waterUsed: 10.0,
+              waterCharge: 50.0,
+              reserveFee: 15.0,
+              vatAmount: 4.55,
+              totalPaid: 69.55,
+              recordedAt: DateTime.utc(2026, 5, 2, 9, 0),
+              syncStatus: const Value('synced'),
+              serverInvoiceId: const Value(999),
+              printedCount: const Value(1),
+            ),
+          );
+
+      await db.into(db.readings).insert(
+            ReadingsCompanion.insert(
+              clientReadingId: 'synced-diff-102-id',
+              meterId: 102,
+              periodId: 11,
+              invNo: const Value('INV-052569-TW-00102'),
+              lastMeter: 50.0,
+              currentMeter: 60.0,
+              waterUsed: 10.0,
+              waterCharge: 50.0,
+              reserveFee: 15.0,
+              vatAmount: 4.55,
+              totalPaid: 69.55,
+              recordedAt: DateTime.utc(2026, 5, 2, 9, 5),
+              syncStatus: const Value('synced_with_diff'),
+              serverInvoiceId: const Value(1000),
+              printedCount: const Value(2),
+            ),
+          );
+
+      const breakdown = billing.WaterBillBreakdown(
+        unitsUsed: 15.0,
+        waterCharge: 80.0,
+        reserveFee: 15.0,
+        vatAmount: 6.65,
+        totalPayable: 101.65,
+      );
+
+      await expectLater(
+        () => repo.saveReading(
+          context: ctx101,
+          currentMeter: 135.0,
+          breakdown: breakdown,
+          enqueuePrint: true,
+        ),
+        throwsStateError,
+      );
+
+      await expectLater(
+        () => repo.saveReading(
+          context: ctx102,
+          currentMeter: 65.0,
+          breakdown: breakdown,
+          enqueuePrint: false,
+        ),
+        throwsStateError,
+      );
+
+      // Verify original synced rows remain completely intact and no print_jobs added
+      final row101 = await (db.select(db.readings)
+            ..where((r) => r.meterId.equals(101)))
+          .getSingle();
+      expect(row101.clientReadingId, 'synced-101-id');
+      expect(row101.syncStatus, 'synced');
+      expect(row101.serverInvoiceId, 999);
+      expect(row101.printedCount, 1);
+
+      final jobs = await db.select(db.printJobs).get();
+      expect(jobs, isEmpty);
+    });
+
+    test(
+        'updates existing pending reading in place preserving clientReadingId and printedCount without orphaning print_jobs',
+        () async {
+      await _seedReadingTestData(db);
+      final repo = ReadingRepository(db);
+      final ctx = await repo.loadContext(101);
+
+      const firstBreakdown = billing.WaterBillBreakdown(
+        unitsUsed: 15.0,
+        waterCharge: 80.0,
+        reserveFee: 15.0,
+        vatAmount: 6.65,
+        totalPayable: 101.65,
+      );
+
+      final first = await repo.saveReading(
+        context: ctx,
+        currentMeter: 135.0,
+        breakdown: firstBreakdown,
+        enqueuePrint: true,
+      );
+
+      // Simulate printedCount = 2 after thermal prints
+      await (db.update(db.readings)
+            ..where((r) => r.clientReadingId.equals(first.clientReadingId)))
+          .write(const ReadingsCompanion(printedCount: Value(2)));
+
+      const secondBreakdown = billing.WaterBillBreakdown(
+        unitsUsed: 20.0,
+        waterCharge: 110.0,
+        reserveFee: 15.0,
+        vatAmount: 8.75,
+        totalPayable: 133.75,
+      );
+
+      final second = await repo.saveReading(
+        context: ctx,
+        currentMeter: 140.0,
+        breakdown: secondBreakdown,
+        enqueuePrint: true,
+      );
+
+      // Preserves existing clientReadingId & printedCount
+      expect(second.clientReadingId, first.clientReadingId);
+
+      final readingRows = await db.select(db.readings).get();
+      expect(readingRows, hasLength(1));
+      expect(readingRows.single.clientReadingId, first.clientReadingId);
+      expect(readingRows.single.currentMeter, 140.0);
+      expect(readingRows.single.totalPaid, 133.75);
+      expect(readingRows.single.printedCount, 2);
+      expect(readingRows.single.syncStatus, 'pending');
+
+      // All print_jobs still point to the preserved clientReadingId (no orphans)
+      final jobRows = await db.select(db.printJobs).get();
+      expect(jobRows, hasLength(2));
+      for (final job in jobRows) {
+        expect(job.readingId, first.clientReadingId);
+      }
+    });
   });
 
   group('ReadingScreen Widget', () {
@@ -483,4 +695,31 @@ void main() {
       await _unmountAndDrain(tester);
     });
   });
+}
+
+class _FailOnceReadingRepository extends ReadingRepository {
+  _FailOnceReadingRepository(super.db);
+
+  bool failNextSave = true;
+
+  @override
+  Future<SavedReadingResult> saveReading({
+    required ReadingFormContext context,
+    required double currentMeter,
+    required billing.WaterBillBreakdown breakdown,
+    required bool enqueuePrint,
+    String recordedBy = '',
+  }) async {
+    if (failNextSave) {
+      failNextSave = false;
+      throw StateError('Simulated transient DB error');
+    }
+    return super.saveReading(
+      context: context,
+      currentMeter: currentMeter,
+      breakdown: breakdown,
+      enqueuePrint: enqueuePrint,
+      recordedBy: recordedBy,
+    );
+  }
 }

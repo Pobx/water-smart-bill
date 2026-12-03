@@ -105,9 +105,19 @@ class ReadingRepository {
     );
   }
 
+  /// Sync statuses that must never be overwritten locally once accepted by server.
+  static const Set<String> _syncedStatuses = {'synced', 'synced_with_diff'};
+
   /// Atomically writes the reading (`sync_status = 'pending'`) and—when
   /// [enqueuePrint] is `true`—a queued `print_jobs` row with an immutable
   /// receipt snapshot JSON.
+  ///
+  /// Overwrite protection:
+  /// - Rejects overwriting an already-synced reading (`synced` / `synced_with_diff`)
+  ///   or an in-flight `syncing` reading with [StateError].
+  /// - Updates an existing local (`draft` / `pending` / `failed`) reading in place,
+  ///   preserving its `clientReadingId` and `printedCount` so existing `print_jobs`
+  ///   are never orphaned.
   Future<SavedReadingResult> saveReading({
     required ReadingFormContext context,
     required double currentMeter,
@@ -121,7 +131,6 @@ class ReadingRepository {
       );
     }
 
-    final clientReadingId = _uuid.v4();
     final sanitizedPeriod = context.period.periodName.replaceAll('/', '');
     final invNo = 'INV-$sanitizedPeriod-${context.meter.meternumber}';
     final recordedAt = _now().toUtc();
@@ -144,29 +153,72 @@ class ReadingRepository {
       recordedAt: recordedAt,
     );
 
+    late String clientReadingId;
     String? printJobId;
 
     await _db.transaction(() async {
-      await _db.into(_db.readings).insert(
-            ReadingsCompanion.insert(
-              clientReadingId: clientReadingId,
-              meterId: context.meter.meterId,
-              periodId: context.period.id,
-              invNo: Value(invNo),
-              lastMeter: context.effectiveLastMeter,
-              currentMeter: currentMeter,
-              waterUsed: breakdown.unitsUsed,
-              waterCharge: breakdown.waterCharge,
-              reserveFee: breakdown.reserveFee,
-              vatAmount: breakdown.vatAmount,
-              totalPaid: breakdown.totalPayable,
-              rateVersionHash: Value(context.rateVersionHash),
-              recordedAt: recordedAt,
-              recordedBy: Value(recordedBy),
-              syncStatus: const Value('pending'),
-            ),
-            mode: InsertMode.insertOrReplace,
+      final existing = await (_db.select(_db.readings)
+            ..where(
+              (r) =>
+                  r.meterId.equals(context.meter.meterId) &
+                  r.periodId.equals(context.period.id),
+            )
+            ..limit(1))
+          .getSingleOrNull();
+
+      if (existing != null) {
+        if (_syncedStatuses.contains(existing.syncStatus)) {
+          throw StateError(
+            'ไม่สามารถแก้ไขรายการที่ซิงค์ขึ้นเซิร์ฟเวอร์แล้วได้ (${existing.invNo})',
           );
+        }
+        if (existing.syncStatus == 'syncing') {
+          throw StateError('รายการนี้กำลังซิงค์อยู่ กรุณารอสักครู่');
+        }
+
+        // Preserve clientReadingId & printedCount so print_jobs remain linked.
+        clientReadingId = existing.clientReadingId;
+        await (_db.update(_db.readings)
+              ..where((r) => r.clientReadingId.equals(clientReadingId)))
+            .write(
+          ReadingsCompanion(
+            invNo: Value(invNo),
+            lastMeter: Value(context.effectiveLastMeter),
+            currentMeter: Value(currentMeter),
+            waterUsed: Value(breakdown.unitsUsed),
+            waterCharge: Value(breakdown.waterCharge),
+            reserveFee: Value(breakdown.reserveFee),
+            vatAmount: Value(breakdown.vatAmount),
+            totalPaid: Value(breakdown.totalPayable),
+            rateVersionHash: Value(context.rateVersionHash),
+            recordedAt: Value(recordedAt),
+            recordedBy: Value(recordedBy),
+            syncStatus: const Value('pending'),
+            lastError: const Value(null),
+          ),
+        );
+      } else {
+        clientReadingId = _uuid.v4();
+        await _db.into(_db.readings).insert(
+              ReadingsCompanion.insert(
+                clientReadingId: clientReadingId,
+                meterId: context.meter.meterId,
+                periodId: context.period.id,
+                invNo: Value(invNo),
+                lastMeter: context.effectiveLastMeter,
+                currentMeter: currentMeter,
+                waterUsed: breakdown.unitsUsed,
+                waterCharge: breakdown.waterCharge,
+                reserveFee: breakdown.reserveFee,
+                vatAmount: breakdown.vatAmount,
+                totalPaid: breakdown.totalPayable,
+                rateVersionHash: Value(context.rateVersionHash),
+                recordedAt: recordedAt,
+                recordedBy: Value(recordedBy),
+                syncStatus: const Value('pending'),
+              ),
+            );
+      }
 
       if (enqueuePrint) {
         printJobId = _uuid.v4();
