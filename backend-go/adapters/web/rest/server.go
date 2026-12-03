@@ -124,6 +124,7 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	api.POST("/tabwater/ocr/meter-read", restHandler.ParseMeterOCR, RequireRoles(rolesStaffOrAdmin))
 	api.GET("/tabwater/readings", restHandler.ListReadings, RequireRoles(rolesStaffOrAdmin))
 	api.POST("/tabwater/readings", restHandler.RecordMeterReading, RequireRoles(rolesStaffOrAdmin))
+	api.POST("/tabwater/readings/photo", restHandler.UploadMeterReadingPhoto, RequireRoles(rolesStaffOrAdmin))
 	api.POST("/tabwater/readings/sync", restHandler.SyncOfflineReadings, RequireRoles(rolesStaffOrAdmin))
 	api.GET("/tabwater/invoices", restHandler.ListInvoices)
 	api.POST("/tabwater/invoices/:id/pay", restHandler.PayInvoice, RequireRoles(rolesFinanceOrAdmin))
