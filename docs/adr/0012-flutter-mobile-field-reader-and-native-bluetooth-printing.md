@@ -1,7 +1,8 @@
 # ADR 0012: ย้ายระบบจดมิเตอร์ภาคสนามและการพิมพ์บิล Bluetooth ไปสู่ Flutter Mobile App (Android 10+)
 
 ## Status
-Proposed (วันที่ 2026-12-03) — อ้างอิง [Design Spec](../superpowers/specs/2026-12-03-flutter-mobile-meter-reader-design.md)  
+Accepted (วันที่ 2026-12-03) — อ้างอิง [Design Spec](../superpowers/specs/2026-12-03-flutter-mobile-meter-reader-design.md)  
+**ยืนยันสเปกฮาร์ดแวร์:** Android เป็นหลัก (`minSdk = 29`, Android 10+), กระดาษความร้อน **58mm** (`384 dots`, `32 chars/line`, default `paper_mm = 58`)  
 *(Supersedes ส่วน "Web Bluetooth ESC/POS printing" ของ [ADR 0003](0003-offline-first-sync-bluetooth-escpos-and-hybrid-ocr.md) เมื่อ Phase 1 MVP ขึ้นใช้งานจริง)*
 
 ## Context
