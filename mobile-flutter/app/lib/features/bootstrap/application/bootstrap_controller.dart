@@ -1,17 +1,48 @@
+import 'package:app/core/config/app_config.dart';
 import 'package:app/core/db/database_provider.dart';
+import 'package:app/core/network/auth_interceptor.dart';
+import 'package:app/features/auth/auth.dart';
 import 'package:app/features/bootstrap/data/bootstrap_repository.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-/// Shared Dio client provider (override in app bootstrap or tests with
-/// configured baseUrl + [AuthInterceptor]).
+/// Shared Dio client configured with [AppConfig.apiBaseUrl] and
+/// [AuthInterceptor] (with optional `DEV_DEMO_TOKEN` fallback for local
+/// `APP_ENV=development` testing). Override in tests with a mock adapter.
 final apiDioProvider = Provider<Dio>((ref) {
-  return Dio(
+  final dio = Dio(
     BaseOptions(
+      baseUrl: AppConfig.apiBaseUrl,
       connectTimeout: const Duration(seconds: 15),
       receiveTimeout: const Duration(seconds: 30),
     ),
   );
+  dio.interceptors.add(
+    AuthInterceptor(
+      dio: dio,
+      getAccessToken: () async {
+        final authState = ref.read(authControllerProvider);
+        if (authState is AuthAuthenticated &&
+            authState.session.accessToken.isNotEmpty) {
+          return authState.session.accessToken;
+        }
+        if (AppConfig.devDemoToken.isNotEmpty) {
+          return AppConfig.devDemoToken;
+        }
+        return null;
+      },
+      refreshSession: () async {
+        final authState = ref.read(authControllerProvider);
+        if (authState is! AuthAuthenticated) {
+          return null;
+        }
+        return ref
+            .read(authControllerProvider.notifier)
+            .refreshSessionSingleFlight();
+      },
+    ),
+  );
+  return dio;
 });
 
 final bootstrapRepositoryProvider = Provider<BootstrapRepository>((ref) {

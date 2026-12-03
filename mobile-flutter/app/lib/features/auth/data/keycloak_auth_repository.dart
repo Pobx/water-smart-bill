@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app/core/config/app_config.dart';
 import 'package:app/features/auth/domain/auth_models.dart';
 import 'package:app/features/auth/domain/auth_repository.dart';
 import 'package:flutter/services.dart';
@@ -17,10 +18,7 @@ class KeycloakConfig {
     this.scopes = defaultScopes,
   });
 
-  static const String defaultIssuer = String.fromEnvironment(
-    'KEYCLOAK_ISSUER',
-    defaultValue: 'https://auth.watersmartbill.go.th/realms/water-smart-bill',
-  );
+  static const String defaultIssuer = AppConfig.keycloakIssuer;
   static const String defaultClientId = 'water-mobile';
   static const String defaultRedirectUrl =
       'th.go.watersmartbill://oauth/callback';
@@ -80,12 +78,14 @@ class FlutterAppAuthOidcClient implements OidcClient {
   Future<OidcTokenResult?> authorizeAndExchangeCode(
     KeycloakConfig config,
   ) async {
+    final allowInsecure = config.issuer.startsWith('http://');
     final response = await _appAuth.authorizeAndExchangeCode(
       AuthorizationTokenRequest(
         config.clientId,
         config.redirectUrl,
         issuer: config.issuer,
         scopes: config.scopes,
+        allowInsecureConnections: allowInsecure,
       ),
     );
     return _mapTokenResponse(
@@ -101,6 +101,7 @@ class FlutterAppAuthOidcClient implements OidcClient {
     required KeycloakConfig config,
     required String refreshToken,
   }) async {
+    final allowInsecure = config.issuer.startsWith('http://');
     final response = await _appAuth.token(
       TokenRequest(
         config.clientId,
@@ -108,6 +109,7 @@ class FlutterAppAuthOidcClient implements OidcClient {
         issuer: config.issuer,
         refreshToken: refreshToken,
         scopes: config.scopes,
+        allowInsecureConnections: allowInsecure,
       ),
     );
     return _mapTokenResponse(
@@ -123,11 +125,13 @@ class FlutterAppAuthOidcClient implements OidcClient {
     required KeycloakConfig config,
     required String idToken,
   }) async {
+    final allowInsecure = config.issuer.startsWith('http://');
     await _appAuth.endSession(
       EndSessionRequest(
         idTokenHint: idToken,
         postLogoutRedirectUrl: config.postLogoutRedirectUrl,
         issuer: config.issuer,
+        allowInsecureConnections: allowInsecure,
       ),
     );
   }

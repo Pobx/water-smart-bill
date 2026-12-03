@@ -1,0 +1,30 @@
+/// Compile-time environment configuration injected via `--dart-define` or
+/// `--dart-define-from-file=env/local-emulator.json`.
+abstract final class AppConfig {
+  /// Base URL of the Go backend API.
+  /// - Android Emulator -> `http://10.0.2.2:8080`
+  /// - Physical Android via USB `adb reverse` -> `http://localhost:8080`
+  /// - Physical Android via Wi-Fi LAN -> `http://<LAN_IP>:8080`
+  static const String apiBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'http://10.0.2.2:8080',
+  );
+
+  /// Keycloak OIDC issuer URL for the `water-mobile` PKCE client.
+  static const String keycloakIssuer = String.fromEnvironment(
+    'KEYCLOAK_ISSUER',
+    defaultValue: 'http://10.0.2.2:8081/realms/water-smart-bill',
+  );
+
+  /// Optional demo bearer token for local `APP_ENV=development` testing
+  /// (e.g. `demo-jwt-role-tabwater_staff-local`) when Keycloak login is not
+  /// used yet. Always empty in production builds.
+  static const String devDemoToken = String.fromEnvironment(
+    'DEV_DEMO_TOKEN',
+    defaultValue: '',
+  );
+
+  /// Whether HTTP (cleartext) OIDC discovery/token requests are allowed
+  /// (only true when `KEYCLOAK_ISSUER` explicitly uses `http://`).
+  static bool get allowInsecureOidc => keycloakIssuer.startsWith('http://');
+}

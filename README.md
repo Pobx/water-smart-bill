@@ -42,9 +42,9 @@
 - [Software Requirements Specification (SRS)](docs/SRS.md)
 - [Database Schema Documentation](docs/database/schema.md)
 - [OpenAPI Specification](backend-go/api/openapi.yaml)
-- [Architecture Decision Records (ADRs)](docs/adr/README.md) (รวม [ADR 0011](docs/adr/0011-new-features-debt-incident-report-ux-fixes.md))
-- [Approved System Design Spec](docs/superpowers/specs/2026-11-18-water-smart-bill-design.md)
-- Implementation Plans: [Baseline](docs/superpowers/plans/2026-11-18-water-smart-bill-implementation.md) · [P0 UX Fixes](docs/superpowers/plans/2026-11-28-p0-ux-fixes-searchable-meter-tabs-tier-edit.md) · [P1 Debt + Bulk Pay + Reports](docs/superpowers/plans/2026-11-28-p1-debt-management-bulk-payment-reports.md) · [P2 Incident Reporting](docs/superpowers/plans/2026-11-28-p2-incident-reporting-gps-photo.md)
+- [Architecture Decision Records (ADRs)](docs/adr/README.md) (รวม [ADR 0011](docs/adr/0011-new-features-debt-incident-report-ux-fixes.md) · [ADR 0012 Flutter Mobile Field Reader](docs/adr/0012-flutter-mobile-field-reader.md))
+- [Approved System Design Spec](docs/superpowers/specs/2026-11-18-water-smart-bill-design.md) · [Flutter Mobile Design Spec](docs/design/2026-12-03-flutter-mobile-meter-reader-design.md)
+- Implementation Plans: [Baseline](docs/superpowers/plans/2026-11-18-water-smart-bill-implementation.md) · [P0 UX Fixes](docs/superpowers/plans/2026-11-28-p0-ux-fixes-searchable-meter-tabs-tier-edit.md) · [P1 Debt + Bulk Pay + Reports](docs/superpowers/plans/2026-11-28-p1-debt-management-bulk-payment-reports.md) · [P2 Incident Reporting](docs/superpowers/plans/2026-11-28-p2-incident-reporting-gps-photo.md) · [Flutter Mobile MVP](docs/superpowers/plans/2026-12-03-flutter-mobile-field-reader-implementation.md)
 
 ---
 
@@ -87,5 +87,53 @@ make test
 # หรือรันแยกทีละฝั่ง:
 cd backend-go && go test -v ./...
 cd frontend-react && npm install && npm test && npm run build
+cd mobile-flutter/app && flutter analyze && flutter test
 ```
+
+---
+
+## แอปมือถือจดมิเตอร์น้ำ (Flutter Mobile App — Android 10+)
+
+แอปสำหรับเจ้าหน้าที่จดมิเตอร์ภาคสนาม (`mobile-flutter/`) รองรับการทำงานแบบ Offline-First (Drift/SQLite), AI OCR, และพิมพ์ใบแจ้งหนี้ผ่านเครื่องพิมพ์ความร้อน Bluetooth 58mm (ESC/POS SPP)
+
+### 1. สตาร์ท Backend ที่ Local ก่อน
+เลือกสตาร์ทด้วย Docker (`./docker-up.sh` / `docker-up.bat`) หรือแบบ Local (`./run-local.sh` / `run-local.bat`) เพื่อให้ API พร้อมใช้งานที่พอร์ต `8080` (และ Keycloak ที่พอร์ต `8081`)
+
+### 2. รันแอปแบบ Live (เชื่อมต่อ Local Backend)
+
+| รูปแบบการเชื่อมต่อ | macOS / Linux | Windows (CMD / PowerShell) | Endpoint ที่แอปใช้ |
+| :--- | :--- | :--- | :--- |
+| **Android Emulator** | `./run-mobile-local.sh emulator` | `run-mobile-local.bat emulator` | `http://10.0.2.2:8080` |
+| **มือถือ Android ผ่านสาย USB** (แนะนำ — ใช้ `adb reverse`) | `./run-mobile-local.sh usb` | `run-mobile-local.bat usb` | `http://localhost:8080` |
+
+> **หมายเหตุ (USB):** สคริปต์จะรัน `adb reverse tcp:8080 tcp:8080` และ `adb reverse tcp:8081 tcp:8081` ให้อัตโนมัติ ทำให้มือถือเชื่อมต่อ Local API และ Keycloak ผ่าน `localhost` ได้ทันทีโดยไม่ต้องเปิด Firewall
+
+### 3. Build ไฟล์ APK สำหรับติดตั้งและทดสอบกับ Local Backend
+
+```bash
+# 1) Build APK สำหรับมือถือที่เสียบสาย USB (adb reverse) — ค่าเริ่มต้น:
+./run-mobile-local.sh build-apk          # Windows: run-mobile-local.bat build-apk
+
+# 2) Build APK สำหรับติดตั้งบน Android Emulator (10.0.2.2):
+./run-mobile-local.sh build-apk-emulator # Windows: run-mobile-local.bat build-apk-emulator
+
+# 3) Build APK สำหรับมือถือบน Wi-Fi วงเดียวกับเครื่อง dev (ไม่ต้องเสียบสาย USB):
+./run-mobile-local.sh build-apk-lan 192.168.1.50
+# Windows: run-mobile-local.bat build-apk-lan 192.168.1.50
+```
+
+ไฟล์ APK จะถูกสร้างที่:
+`mobile-flutter/app/build/app/outputs/flutter-apk/app-debug.apk`
+
+ติดตั้งลงเครื่องด้วย ADB:
+```bash
+# กรณีใช้โหมด USB ให้รัน adb reverse ก่อนเปิดแอป:
+adb reverse tcp:8080 tcp:8080 && adb reverse tcp:8081 tcp:8081
+adb install -r mobile-flutter/app/build/app/outputs/flutter-apk/app-debug.apk
+```
+
+### 4. ดึงข้อมูลสายจดจาก Local Backend ในแอป
+- ไฟล์ตั้งค่า `mobile-flutter/app/env/local-emulator.json` และ `env/local-usb.json` แนบ `DEV_DEMO_TOKEN` สำหรับโหมด `APP_ENV=development` ของ Go Backend ไว้ให้ทดสอบได้ทันที (หรือสามารถล็อกอินผ่าน Keycloak PKCE client `water-mobile` ได้เช่นกัน)
+- เมื่อเปิดแอปที่แท็บ **จดมิเตอร์** ให้กดไอคอน **ดาวน์โหลดจากเซิร์ฟเวอร์ (Cloud Download)** มุมขวาบน เพื่อดึงสายจดและรายชื่อมิเตอร์จาก Local Backend ลง SQLite ในเครื่อง
+
 
