@@ -132,7 +132,30 @@ adb reverse tcp:8080 tcp:8080 && adb reverse tcp:8081 tcp:8081
 adb install -r mobile-flutter/app/build/app/outputs/flutter-apk/app-debug.apk
 ```
 
-### 4. ดึงข้อมูลสายจดจาก Local Backend ในแอป
+### 4. Build Release App (APK / AAB) สำหรับต่อ Local หรือ Server
+ใช้สคริปต์ `build-mobile-release.sh` ที่รากโปรเจกต์:
+
+```bash
+# 1) Release APK ต่อกับ Local Backend ผ่าน USB (adb reverse -> localhost:8080):
+./build-mobile-release.sh local-usb
+
+# 2) Release APK ต่อกับ Local Backend บน Android Emulator (10.0.2.2:8080):
+./build-mobile-release.sh local-emulator
+
+# 3) Release APK ต่อกับ Server จริง (บังคับ HTTPS และปิด DEV_DEMO_TOKEN อัตโนมัติ):
+./build-mobile-release.sh server https://api.example.go.th https://auth.example.go.th/realms/water-smart-bill
+
+# 4) Release AAB สำหรับอัปโหลดขึ้น Google Play พร้อมกำหนดเวอร์ชัน:
+./build-mobile-release.sh server https://api.example.go.th https://auth.example.go.th/realms/water-smart-bill \
+  --format aab --build-name 1.0.0 --build-number 1
+
+# 5) ใช้ไฟล์ตั้งค่า JSON (คัดลอกจาก mobile-flutter/app/env/server.example.json -> server.json):
+./build-mobile-release.sh env-file mobile-flutter/app/env/server.json --split-per-abi
+```
+
+> ไฟล์ผลลัพธ์: `mobile-flutter/app/build/app/outputs/flutter-apk/app-release.apk` (หรือ `bundle/release/app-release.aab` สำหรับ `--format aab`)
+
+### 5. ดึงข้อมูลสายจดจาก Local Backend ในแอป
 - ไฟล์ตั้งค่า `mobile-flutter/app/env/local-emulator.json` และ `env/local-usb.json` แนบ `DEV_DEMO_TOKEN` สำหรับโหมด `APP_ENV=development` ของ Go Backend ไว้ให้ทดสอบได้ทันที (หรือสามารถล็อกอินผ่าน Keycloak PKCE client `water-mobile` ได้เช่นกัน)
 - เมื่อเปิดแอปที่แท็บ **จดมิเตอร์** ให้กดไอคอน **ดาวน์โหลดจากเซิร์ฟเวอร์ (Cloud Download)** มุมขวาบน เพื่อดึงสายจดและรายชื่อมิเตอร์จาก Local Backend ลง SQLite ในเครื่อง
 
