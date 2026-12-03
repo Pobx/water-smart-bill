@@ -10,23 +10,50 @@ import 'package:go_router/go_router.dart';
 
 final appRouterProvider = Provider<GoRouter>((ref) {
   return GoRouter(
-    initialLocation: '/',
+    initialLocation: '/route',
     routes: [
       GoRoute(
         path: '/',
-        builder: (context, state) => const _HomePlaceholderScreen(),
+        redirect: (_, _) => '/route',
       ),
       GoRoute(
         path: '/login',
         builder: (context, state) => LoginScreen(
-          onAuthenticated: () => context.go('/'),
+          onAuthenticated: () => context.go('/route'),
         ),
       ),
-      GoRoute(
-        path: '/route',
-        builder: (context, state) => RouteMetersScreen(
-          onSelectMeter: (meterId) => context.push('/reading/$meterId'),
-        ),
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, navigationShell) {
+          return _AppBottomNavShell(navigationShell: navigationShell);
+        },
+        branches: [
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/route',
+                builder: (context, state) => RouteMetersScreen(
+                  onSelectMeter: (meterId) => context.push('/reading/$meterId'),
+                ),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/sync',
+                builder: (context, state) => const SyncQueueScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/settings/printer',
+                builder: (context, state) => const PrinterSettingsScreen(),
+              ),
+            ],
+          ),
+        ],
       ),
       GoRoute(
         path: '/reading/:meterId',
@@ -36,7 +63,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return ReadingScreen(
             meterId: meterId,
             onNextMeter: () {
-              final next = ref.read(routeMetersViewModelProvider).nextPendingMeter;
+              final next =
+                  ref.read(routeMetersViewModelProvider).nextPendingMeter;
               if (next != null && next.meter.meterId != meterId) {
                 context.pushReplacement('/reading/${next.meter.meterId}');
               } else if (context.canPop()) {
@@ -54,14 +82,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             },
           );
         },
-      ),
-      GoRoute(
-        path: '/settings/printer',
-        builder: (context, state) => const PrinterSettingsScreen(),
-      ),
-      GoRoute(
-        path: '/sync',
-        builder: (context, state) => const SyncQueueScreen(),
       ),
     ],
   );
@@ -84,50 +104,62 @@ class WaterSmartBillApp extends ConsumerWidget {
   }
 }
 
-class _HomePlaceholderScreen extends StatelessWidget {
-  const _HomePlaceholderScreen();
+class _AppBottomNavShell extends ConsumerWidget {
+  const _AppBottomNavShell({required this.navigationShell});
+
+  final StatefulNavigationShell navigationShell;
 
   @override
-  Widget build(BuildContext context) {
-    final tokens = AppColorTokens.of(context);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final queueAsync = ref.watch(syncQueueReadingsProvider);
+    final pendingCount = queueAsync.maybeWhen(
+      data: (items) => items
+          .where(
+            (r) =>
+                r.syncStatus == 'pending' ||
+                r.syncStatus == 'syncing' ||
+                r.syncStatus == 'failed',
+          )
+          .length,
+      orElse: () => 0,
+    );
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('จดมิเตอร์น้ำ (Field Reader)'),
-        actions: const [
-          Padding(
-            padding: EdgeInsets.only(right: AppSpacing.lg),
-            child: AppBadge(
-              label: 'พร้อมใช้งาน',
-              variant: AppBadgeVariant.info,
+      body: navigationShell,
+      bottomNavigationBar: NavigationBar(
+        key: const ValueKey('app_bottom_nav'),
+        selectedIndex: navigationShell.currentIndex,
+        onDestinationSelected: (index) {
+          navigationShell.goBranch(
+            index,
+            initialLocation: index == navigationShell.currentIndex,
+          );
+        },
+        destinations: [
+          const NavigationDestination(
+            icon: Icon(Icons.water_drop_outlined),
+            selectedIcon: Icon(Icons.water_drop),
+            label: 'จดมิเตอร์',
+          ),
+          NavigationDestination(
+            icon: Badge.count(
+              count: pendingCount,
+              isLabelVisible: pendingCount > 0,
+              child: const Icon(Icons.sync_outlined),
             ),
+            selectedIcon: Badge.count(
+              count: pendingCount,
+              isLabelVisible: pendingCount > 0,
+              child: const Icon(Icons.sync),
+            ),
+            label: 'คิว/ซิงค์',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings),
+            label: 'ตั้งค่า',
           ),
         ],
-      ),
-      body: Padding(
-        padding: const EdgeInsets.all(AppSpacing.lg),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AppCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Water Smart Bill MVP',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: AppSpacing.xs),
-                  Text(
-                    'ระบบจดมิเตอร์ประปาหมู่บ้านแบบ Offline-First พร้อมเชื่อมต่อเครื่องพิมพ์บลูทูธ',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: tokens.mutedForeground,
-                        ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

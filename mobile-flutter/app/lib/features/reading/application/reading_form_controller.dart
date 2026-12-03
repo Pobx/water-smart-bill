@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:app/features/reading/data/reading_repository.dart';
+import 'package:app/features/reading/domain/ocr_parser.dart';
 import 'package:app/features/reading/domain/reading_form_state.dart';
 import 'package:app/features/reading/domain/reading_validator.dart';
 import 'package:billing_core/billing_core.dart' as billing;
@@ -96,7 +97,12 @@ class ReadingFormController extends Notifier<ReadingFormState> {
       return;
     }
 
-    state = _buildEditingState(context: current.context, inputText: next);
+    state = _buildEditingState(
+      context: current.context,
+      inputText: next,
+      photoLocalPath: current.photoLocalPath,
+      ocrResult: current.ocrResult,
+    );
   }
 
   /// Removes the last character from the current input.
@@ -112,7 +118,12 @@ class ReadingFormController extends Notifier<ReadingFormState> {
     }
 
     final next = current.inputText.substring(0, current.inputText.length - 1);
-    state = _buildEditingState(context: current.context, inputText: next);
+    state = _buildEditingState(
+      context: current.context,
+      inputText: next,
+      photoLocalPath: current.photoLocalPath,
+      ocrResult: current.ocrResult,
+    );
   }
 
   /// Replaces the input text directly (useful for OCR pre-fill or tests).
@@ -124,6 +135,31 @@ class ReadingFormController extends Notifier<ReadingFormState> {
     state = _buildEditingState(
       context: current.context,
       inputText: value.trim(),
+      photoLocalPath: current.photoLocalPath,
+      ocrResult: current.ocrResult,
+    );
+  }
+
+  /// Applies a captured meter photo and optional on-device OCR parse result.
+  ///
+  /// **ADR 0003 Assisted Input Constraint:** Always stays in [ReadingEditing]
+  /// so field staff can review and manually edit digits before saving; NEVER
+  /// auto-saves.
+  void applyOcrCapture({
+    required String photoLocalPath,
+    OcrParseResult? ocr,
+  }) {
+    final current = _activeEditing;
+    if (current == null) return;
+
+    final nextInput =
+        (ocr != null && ocr.hasReading) ? ocr.digits : current.inputText;
+
+    state = _buildEditingState(
+      context: current.context,
+      inputText: nextInput,
+      photoLocalPath: photoLocalPath,
+      ocrResult: ocr,
     );
   }
 
@@ -156,6 +192,9 @@ class ReadingFormController extends Notifier<ReadingFormState> {
         breakdown: breakdown,
         enqueuePrint: enqueuePrint,
         recordedBy: recordedBy,
+        photoLocalPath: current.photoLocalPath,
+        ocrText: current.ocrResult?.digits,
+        ocrConfidence: current.ocrResult?.confidence,
       );
       if (_disposed) return null;
 
@@ -194,6 +233,8 @@ class ReadingFormController extends Notifier<ReadingFormState> {
   ReadingEditing _buildEditingState({
     required ReadingFormContext context,
     required String inputText,
+    String? photoLocalPath,
+    OcrParseResult? ocrResult,
   }) {
     final validation = ReadingValidator.validate(
       inputText: inputText,
@@ -219,6 +260,8 @@ class ReadingFormController extends Notifier<ReadingFormState> {
       parsedCurrentMeter: parsed,
       breakdown: breakdown,
       issues: validation.issues,
+      photoLocalPath: photoLocalPath,
+      ocrResult: ocrResult,
     );
   }
 }

@@ -124,6 +124,9 @@ class ReadingRepository {
     required billing.WaterBillBreakdown breakdown,
     required bool enqueuePrint,
     String recordedBy = '',
+    String? photoLocalPath,
+    String? ocrText,
+    double? ocrConfidence,
   }) async {
     if (!currentMeter.isFinite || currentMeter < context.effectiveLastMeter) {
       throw ArgumentError(
@@ -178,6 +181,8 @@ class ReadingRepository {
 
         // Preserve clientReadingId & printedCount so print_jobs remain linked.
         clientReadingId = existing.clientReadingId;
+        final hasNewPhoto =
+            photoLocalPath != null && photoLocalPath.trim().isNotEmpty;
         await (_db.update(_db.readings)
               ..where((r) => r.clientReadingId.equals(clientReadingId)))
             .write(
@@ -191,6 +196,14 @@ class ReadingRepository {
             vatAmount: Value(breakdown.vatAmount),
             totalPaid: Value(breakdown.totalPayable),
             rateVersionHash: Value(context.rateVersionHash),
+            photoLocalPath:
+                hasNewPhoto ? Value(photoLocalPath) : const Value.absent(),
+            photoStatus:
+                hasNewPhoto ? const Value('pending') : const Value.absent(),
+            ocrText: ocrText != null ? Value(ocrText) : const Value.absent(),
+            ocrConfidence: ocrConfidence != null
+                ? Value(ocrConfidence)
+                : const Value.absent(),
             recordedAt: Value(recordedAt),
             recordedBy: Value(recordedBy),
             syncStatus: const Value('pending'),
@@ -199,6 +212,8 @@ class ReadingRepository {
         );
       } else {
         clientReadingId = _uuid.v4();
+        final hasPhoto =
+            photoLocalPath != null && photoLocalPath.trim().isNotEmpty;
         await _db.into(_db.readings).insert(
               ReadingsCompanion.insert(
                 clientReadingId: clientReadingId,
@@ -213,6 +228,10 @@ class ReadingRepository {
                 vatAmount: breakdown.vatAmount,
                 totalPaid: breakdown.totalPayable,
                 rateVersionHash: Value(context.rateVersionHash),
+                photoLocalPath: Value(hasPhoto ? photoLocalPath : null),
+                photoStatus: Value(hasPhoto ? 'pending' : 'none'),
+                ocrText: Value(ocrText),
+                ocrConfidence: Value(ocrConfidence),
                 recordedAt: recordedAt,
                 recordedBy: Value(recordedBy),
                 syncStatus: const Value('pending'),

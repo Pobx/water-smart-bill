@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:app/core/db/app_database.dart';
+import 'package:app/features/reading/domain/ocr_parser.dart';
 import 'package:billing_core/billing_core.dart' as billing;
 import 'package:flutter/foundation.dart';
 
@@ -151,6 +152,8 @@ final class ReadingEditing extends ReadingFormState {
     required this.parsedCurrentMeter,
     required this.breakdown,
     required this.issues,
+    this.photoLocalPath,
+    this.ocrResult,
   });
 
   final ReadingFormContext context;
@@ -158,6 +161,8 @@ final class ReadingEditing extends ReadingFormState {
   final double? parsedCurrentMeter;
   final billing.WaterBillBreakdown? breakdown;
   final List<ReadingValidationIssue> issues;
+  final String? photoLocalPath;
+  final OcrParseResult? ocrResult;
 
   List<ReadingValidationIssue> get errors =>
       issues.where((i) => i.isError).toList(growable: false);

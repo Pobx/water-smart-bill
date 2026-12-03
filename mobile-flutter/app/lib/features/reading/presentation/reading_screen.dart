@@ -1,6 +1,8 @@
 import 'package:app/features/reading/application/reading_form_controller.dart';
+import 'package:app/features/reading/domain/ocr_parser.dart';
 import 'package:app/features/reading/domain/reading_form_state.dart';
 import 'package:app/features/reading/domain/reading_validator.dart';
+import 'package:app/features/reading/presentation/meter_camera_screen.dart';
 import 'package:app/features/reading/presentation/reading_saved_sheet.dart';
 import 'package:app/shared/ui/shared_ui.dart';
 import 'package:billing_core/billing_core.dart' as billing;
@@ -58,6 +60,22 @@ class _ReadingScreenState extends ConsumerState<ReadingScreen> {
     ).whenComplete(() {
       _sheetOpen = false;
     });
+  }
+
+  Future<void> _openOcrCamera(
+    ReadingFormController controller,
+    double lastMeter,
+  ) async {
+    final result = await Navigator.of(context).push<MeterCameraCaptureResult>(
+      MaterialPageRoute<MeterCameraCaptureResult>(
+        builder: (_) => MeterCameraScreen(lastMeter: lastMeter),
+      ),
+    );
+    if (!mounted || result == null) return;
+    controller.applyOcrCapture(
+      photoLocalPath: result.photoLocalPath,
+      ocr: result.ocrResult,
+    );
   }
 
   @override
@@ -159,6 +177,14 @@ class _ReadingScreenState extends ConsumerState<ReadingScreen> {
             issues: editing.issues,
             errorBanner: state is ReadingFailed ? state.message : null,
             keypadEnabled: !isSaving,
+            photoLocalPath: editing.photoLocalPath,
+            ocrResult: editing.ocrResult,
+            onOpenOcrCamera: isSaving
+                ? null
+                : () => _openOcrCamera(
+                      controller,
+                      editing.context.effectiveLastMeter,
+                    ),
             onKeyPressed: controller.appendKey,
             onBackspace: controller.backspace,
           ),
@@ -189,6 +215,9 @@ class _ReadingBody extends StatelessWidget {
     required this.keypadEnabled,
     required this.onKeyPressed,
     required this.onBackspace,
+    this.photoLocalPath,
+    this.ocrResult,
+    this.onOpenOcrCamera,
   });
 
   final ReadingFormContext contextData;
@@ -199,6 +228,9 @@ class _ReadingBody extends StatelessWidget {
   final bool keypadEnabled;
   final ValueChanged<String> onKeyPressed;
   final VoidCallback onBackspace;
+  final String? photoLocalPath;
+  final OcrParseResult? ocrResult;
+  final VoidCallback? onOpenOcrCamera;
 
   @override
   Widget build(BuildContext context) {
@@ -278,17 +310,77 @@ class _ReadingBody extends StatelessWidget {
           ),
           const SizedBox(height: AppSpacing.md),
 
-          // 2. Odometer-style Tabular Display
+          // 2. Camera Assisted OCR Card
+          if (onOpenOcrCamera != null) ...[
+            AppCard(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.sm,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'ถ่ายรูปมิเตอร์ (OCR)',
+                          style: textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          photoLocalPath != null
+                              ? 'แนบรูปถ่ายมิเตอร์แล้ว (ถ่ายใหม่ได้)'
+                              : 'ช่วยอ่านเลขหน้าปัดอัตโนมัติ (แก้ไขได้เสมอ)',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: tokens.mutedForeground,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  AppButton(
+                    key: const ValueKey('open_ocr_camera_button'),
+                    label: photoLocalPath != null ? 'ถ่ายใหม่' : 'เปิดกล้อง',
+                    icon: Icons.camera_alt_outlined,
+                    variant: AppButtonVariant.secondary,
+                    size: AppButtonSize.md,
+                    onPressed: onOpenOcrCamera,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+          ],
+
+          // 3. Odometer-style Tabular Display
           AppCard(
             backgroundColor: tokens.surface,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'เลขมิเตอร์ปัจจุบัน',
-                  style: textTheme.labelLarge?.copyWith(
-                    color: tokens.mutedForeground,
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'เลขมิเตอร์ปัจจุบัน',
+                        style: textTheme.labelLarge?.copyWith(
+                          color: tokens.mutedForeground,
+                        ),
+                      ),
+                    ),
+                    if (ocrResult != null && ocrResult!.hasReading)
+                      AppBadge(
+                        key: const ValueKey('ocr_assisted_badge'),
+                        label:
+                            'อ่านจาก OCR · ${ocrResult!.confidencePercent}% (แก้ไขได้)',
+                        variant: AppBadgeVariant.info,
+                        icon: Icons.auto_awesome_outlined,
+                      ),
+                  ],
                 ),
                 const SizedBox(height: AppSpacing.xs),
                 Container(

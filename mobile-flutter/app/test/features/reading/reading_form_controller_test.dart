@@ -709,6 +709,9 @@ class _FailOnceReadingRepository extends ReadingRepository {
     required billing.WaterBillBreakdown breakdown,
     required bool enqueuePrint,
     String recordedBy = '',
+    String? photoLocalPath,
+    String? ocrText,
+    double? ocrConfidence,
   }) async {
     if (failNextSave) {
       failNextSave = false;
@@ -720,6 +723,9 @@ class _FailOnceReadingRepository extends ReadingRepository {
       breakdown: breakdown,
       enqueuePrint: enqueuePrint,
       recordedBy: recordedBy,
+      photoLocalPath: photoLocalPath,
+      ocrText: ocrText,
+      ocrConfidence: ocrConfidence,
     );
   }
 }
