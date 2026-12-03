@@ -45,6 +45,8 @@ dependencies:
   path: ^1.9.1
   billing_core:
     path: ../packages/billing_core
+  thermal_printing:
+    path: ../packages/thermal_printing
   drift: ^2.28.0
   sqlite3_flutter_libs: ^0.5.39
 
