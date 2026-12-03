@@ -1,0 +1,214 @@
+import 'dart:async';
+
+import 'package:app/features/reading/data/reading_repository.dart';
+import 'package:app/features/reading/domain/reading_form_state.dart';
+import 'package:app/features/reading/domain/reading_validator.dart';
+import 'package:billing_core/billing_core.dart' as billing;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+/// Riverpod controller managing meter reading input, live progressive billing
+/// preview via `billing_core`, validation, and non-blocking transactional save.
+class ReadingFormController extends Notifier<ReadingFormState> {
+  ReadingFormController(this.meterId);
+
+  final int meterId;
+
+  static const int _maxInputLength = 10;
+  static const int _maxDecimalPlaces = 2;
+
+  bool _disposed = false;
+  Future<void>? _loadFuture;
+
+  ReadingRepository get _repository => ref.read(readingRepositoryProvider);
+
+  @override
+  ReadingFormState build() {
+    _disposed = false;
+    _loadFuture = null;
+    ref.onDispose(() {
+      _disposed = true;
+    });
+    Future.microtask(load);
+    return const ReadingLoading();
+  }
+
+  /// Loads meter, active period, rate config/tiers, org profile, and
+  /// `effectiveLastMeter` from Drift. Safe to call multiple times; deduplicates
+  /// in-flight loads.
+  Future<void> load() {
+    if (state is ReadingEditing || state is ReadingSaved) {
+      return Future.value();
+    }
+    final inFlight = _loadFuture;
+    if (inFlight != null) return inFlight;
+
+    final future = _performLoad();
+    _loadFuture = future;
+    future.whenComplete(() {
+      if (identical(_loadFuture, future)) {
+        _loadFuture = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _performLoad() async {
+    try {
+      final context = await _repository.loadContext(meterId);
+      if (_disposed) return;
+      state = _buildEditingState(context: context, inputText: '');
+    } catch (e) {
+      if (_disposed) return;
+      state = ReadingFailed(message: e.toString());
+    }
+  }
+
+  /// Appends a single keypad character (`0`–`9` or `.`) to the current input.
+  void appendKey(String key) {
+    final current = state;
+    if (current is! ReadingEditing) return;
+
+    final text = current.inputText;
+    if (text.length >= _maxInputLength) return;
+
+    String next;
+    if (key == '.') {
+      if (text.contains('.')) return;
+      next = text.isEmpty ? '0.' : '$text.';
+    } else if (RegExp(r'^[0-9]$').hasMatch(key)) {
+      final dotIndex = text.indexOf('.');
+      if (dotIndex != -1 && (text.length - dotIndex - 1) >= _maxDecimalPlaces) {
+        return;
+      }
+      if (text == '0') {
+        next = key;
+      } else {
+        next = '$text$key';
+      }
+    } else {
+      return;
+    }
+
+    state = _buildEditingState(context: current.context, inputText: next);
+  }
+
+  /// Removes the last character from the current input.
+  void backspace() {
+    final current = state;
+    if (current is! ReadingEditing) return;
+    if (current.inputText.isEmpty) return;
+
+    final next = current.inputText.substring(0, current.inputText.length - 1);
+    state = _buildEditingState(context: current.context, inputText: next);
+  }
+
+  /// Replaces the input text directly (useful for OCR pre-fill or tests).
+  void setInputText(String value) {
+    final current = state;
+    if (current is! ReadingEditing) return;
+
+    state = _buildEditingState(
+      context: current.context,
+      inputText: value.trim(),
+    );
+  }
+
+  /// Clears the input field back to empty.
+  void clearInput() {
+    setInputText('');
+  }
+
+  /// Commits the reading (and optional queued print job) inside a single Drift
+  /// transaction and transitions immediately to [ReadingSaved] without waiting
+  /// for Bluetooth printing or network sync.
+  Future<ReadingSaved?> save({
+    required bool enqueuePrint,
+    String recordedBy = '',
+  }) async {
+    final current = state;
+    if (current is! ReadingEditing) return null;
+    if (!current.canSave) return null;
+
+    final currentMeter = current.parsedCurrentMeter!;
+    final breakdown = current.breakdown!;
+
+    state = ReadingSaving(editing: current, enqueuePrint: enqueuePrint);
+
+    try {
+      final savedResult = await _repository.saveReading(
+        context: current.context,
+        currentMeter: currentMeter,
+        breakdown: breakdown,
+        enqueuePrint: enqueuePrint,
+        recordedBy: recordedBy,
+      );
+      if (_disposed) return null;
+
+      final savedState = ReadingSaved(
+        clientReadingId: savedResult.clientReadingId,
+        invNo: savedResult.invNo,
+        context: current.context,
+        currentMeter: currentMeter,
+        breakdown: breakdown,
+        receiptSnapshot: savedResult.receiptSnapshot,
+        printJobId: savedResult.printJobId,
+      );
+      state = savedState;
+      return savedState;
+    } catch (e) {
+      if (_disposed) return null;
+      state = ReadingFailed(
+        message: 'บันทึกข้อมูลไม่สำเร็จ: $e',
+        previousEditing: current,
+      );
+      return null;
+    }
+  }
+
+  /// Restores editing state after a save error so the user can retry.
+  void recoverFromError() {
+    final current = state;
+    if (current is ReadingFailed && current.previousEditing != null) {
+      state = current.previousEditing!;
+    } else if (current is ReadingFailed) {
+      state = const ReadingLoading();
+      unawaited(load());
+    }
+  }
+
+  ReadingEditing _buildEditingState({
+    required ReadingFormContext context,
+    required String inputText,
+  }) {
+    final validation = ReadingValidator.validate(
+      inputText: inputText,
+      lastMeter: context.effectiveLastMeter,
+      meter: context.meter,
+    );
+
+    billing.WaterBillBreakdown? breakdown;
+    final parsed = validation.parsedCurrentMeter;
+    if (parsed != null && parsed >= context.effectiveLastMeter) {
+      final unitsUsed = parsed - context.effectiveLastMeter;
+      breakdown = billing.calculateProgressiveWaterBill(
+        unitsUsed: unitsUsed,
+        tiers: context.rateTiers,
+        reserveFee: context.reserveFee,
+        vatPercent: context.vatPercent,
+      );
+    }
+
+    return ReadingEditing(
+      context: context,
+      inputText: inputText,
+      parsedCurrentMeter: parsed,
+      breakdown: breakdown,
+      issues: validation.issues,
+    );
+  }
+}
+
+final readingFormControllerProvider = NotifierProvider.autoDispose
+    .family<ReadingFormController, ReadingFormState, int>(
+  ReadingFormController.new,
+);

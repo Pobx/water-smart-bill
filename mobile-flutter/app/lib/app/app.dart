@@ -1,4 +1,5 @@
 import 'package:app/features/auth/auth.dart';
+import 'package:app/features/reading/reading.dart';
 import 'package:app/features/route_meters/route_meters.dart';
 import 'package:app/shared/ui/shared_ui.dart';
 import 'package:flutter/material.dart';
@@ -22,8 +23,35 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/route',
         builder: (context, state) => RouteMetersScreen(
-          onSelectMeter: (meterId) {},
+          onSelectMeter: (meterId) => context.push('/reading/$meterId'),
         ),
+      ),
+      GoRoute(
+        path: '/reading/:meterId',
+        builder: (context, state) {
+          final meterId =
+              int.tryParse(state.pathParameters['meterId'] ?? '') ?? 0;
+          return ReadingScreen(
+            meterId: meterId,
+            onNextMeter: () {
+              final next = ref.read(routeMetersViewModelProvider).nextPendingMeter;
+              if (next != null && next.meter.meterId != meterId) {
+                context.pushReplacement('/reading/${next.meter.meterId}');
+              } else if (context.canPop()) {
+                context.pop();
+              } else {
+                context.go('/route');
+              }
+            },
+            onViewList: () {
+              if (context.canPop()) {
+                context.pop();
+              } else {
+                context.go('/route');
+              }
+            },
+          );
+        },
       ),
     ],
   );
