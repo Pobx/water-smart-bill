@@ -1,4 +1,5 @@
 import 'package:app/features/auth/auth.dart';
+import 'package:app/features/route_meters/route_meters.dart';
 import 'package:app/shared/ui/shared_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +17,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/login',
         builder: (context, state) => LoginScreen(
           onAuthenticated: () => context.go('/'),
+        ),
+      ),
+      GoRoute(
+        path: '/route',
+        builder: (context, state) => RouteMetersScreen(
+          onSelectMeter: (meterId) {},
         ),
       ),
     ],
