@@ -186,5 +186,78 @@ void main() {
 
       await _unmountAndDrain(tester);
     });
+
+    test(
+      'reloads most recently selected printer B (not stale printer A) on fresh ProviderContainer',
+      () async {
+        // First session: select Printer A, then switch to Printer B
+        final container1 = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            printerTransportProvider.overrideWithValue(transport),
+            printerDeviceScannerProvider.overrideWithValue(scanner),
+          ],
+        );
+        final ctrl1 =
+            container1.read(printerSettingsControllerProvider.notifier);
+        await ctrl1.selectDevice(sampleDevices[0]); // XP-P300 (Printer A)
+        await ctrl1.selectDevice(sampleDevices[1]); // MPT-II BLE (Printer B)
+        await ctrl1.setPaperWidth(PaperWidthMm.mm80);
+        container1.dispose();
+
+        // Second session (simulated app restart): fresh ProviderContainer
+        final container2 = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            printerTransportProvider.overrideWithValue(transport),
+            printerDeviceScannerProvider.overrideWithValue(scanner),
+          ],
+        );
+        addTearDown(container2.dispose);
+
+        // Trigger build() and allow async _loadSavedProfile() to complete
+        container2.read(printerSettingsControllerProvider);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        final restored =
+            container2.read(printerSettingsControllerProvider).activeProfile;
+        expect(restored, isNotNull);
+        expect(restored!.deviceId, sampleDevices[1].id);
+        expect(restored.name, 'MPT-II BLE');
+        expect(restored.paperWidth, PaperWidthMm.mm80);
+      },
+    );
+
+    test(
+      'disposing container while _loadSavedProfile is in flight does not throw',
+      () async {
+        // Seed a saved profile first
+        final seedContainer = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            printerTransportProvider.overrideWithValue(transport),
+            printerDeviceScannerProvider.overrideWithValue(scanner),
+          ],
+        );
+        await seedContainer
+            .read(printerSettingsControllerProvider.notifier)
+            .selectDevice(sampleDevices[0]);
+        seedContainer.dispose();
+
+        // Create and immediately dispose before async _loadSavedProfile resolves
+        final shortLived = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            printerTransportProvider.overrideWithValue(transport),
+            printerDeviceScannerProvider.overrideWithValue(scanner),
+          ],
+        );
+        shortLived.read(printerSettingsControllerProvider);
+        shortLived.dispose();
+
+        // Wait for any pending microtasks/DB futures to settle without error
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      },
+    );
   });
 }

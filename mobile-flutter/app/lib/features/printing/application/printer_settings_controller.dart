@@ -11,6 +11,9 @@ import 'package:thermal_printing/thermal_printing.dart';
 /// Thai vowel/tone capability test phrase printed to verify CP874 vs Raster.
 const String kThaiCapabilityTestText = 'ทดสอบภาษาไทย ก้ำ ผู้ ปี่';
 
+/// `SyncStates` key storing the most recently selected/edited printer deviceId.
+const String kActivePrinterDeviceIdKey = 'active_printer_device_id';
+
 /// Abstraction for discovering nearby Bluetooth SPP/BLE thermal printers.
 abstract interface class PrinterDeviceScanner {
   Future<List<PrinterDevice>> scan();
@@ -160,10 +163,17 @@ class PrinterSettingsController extends Notifier<PrinterSettingsState> {
 
   Future<void> _loadSavedProfile() async {
     final db = ref.read(appDatabaseProvider);
+    final activeDeviceId = await db.getSyncState(kActivePrinterDeviceIdKey);
     final rows = await db.select(db.printerProfiles).get();
+    if (!ref.mounted || state.activeProfile != null) return;
     if (rows.isEmpty) return;
 
-    final row = rows.first;
+    final row = activeDeviceId != null
+        ? rows.firstWhere(
+            (r) => r.deviceId == activeDeviceId,
+            orElse: () => rows.last,
+          )
+        : rows.last;
     final profile = PrinterProfile(
       deviceId: row.deviceId,
       name: row.name,
@@ -180,19 +190,22 @@ class PrinterSettingsController extends Notifier<PrinterSettingsState> {
 
   Future<void> _persistProfile(PrinterProfile profile) async {
     final db = ref.read(appDatabaseProvider);
-    await db.into(db.printerProfiles).insertOnConflictUpdate(
-          PrinterProfilesCompanion.insert(
-            deviceId: profile.deviceId,
-            name: profile.name,
-            transport: profile.transport.name,
-            paperMm: Value(profile.paperWidth.mm),
-            rendererMode: Value(profile.rendererMode.name),
-            codepage: Value(profile.codePage?.toString()),
-            bleMtu: Value(profile.bleMtu),
-            chunkDelayMs: Value(profile.chunkDelayMs),
-            lastTestMs: Value(profile.lastTestMs),
-          ),
-        );
+    await db.transaction(() async {
+      await db.into(db.printerProfiles).insertOnConflictUpdate(
+            PrinterProfilesCompanion.insert(
+              deviceId: profile.deviceId,
+              name: profile.name,
+              transport: profile.transport.name,
+              paperMm: Value(profile.paperWidth.mm),
+              rendererMode: Value(profile.rendererMode.name),
+              codepage: Value(profile.codePage?.toString()),
+              bleMtu: Value(profile.bleMtu),
+              chunkDelayMs: Value(profile.chunkDelayMs),
+              lastTestMs: Value(profile.lastTestMs),
+            ),
+          );
+      await db.setSyncState(kActivePrinterDeviceIdKey, profile.deviceId);
+    });
   }
 
   /// Scans nearby Bluetooth printers using [printerDeviceScannerProvider].
