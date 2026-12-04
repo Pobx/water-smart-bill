@@ -14,26 +14,26 @@ CMD="${1:-emulator}"
 case "$CMD" in
   emulator)
     echo "[*] Running Flutter app on Android Emulator (API -> http://10.0.2.2:8080)..."
-    flutter run --dart-define-from-file=env/local-emulator.json
+    flutter run --flavor local --dart-define-from-file=env/local-emulator.json
     ;;
   usb)
     echo "[*] Forwarding phone ports 8080 & 8081 to local machine via adb reverse..."
     adb reverse tcp:8080 tcp:8080
     adb reverse tcp:8081 tcp:8081
     echo "[*] Running Flutter app on USB Android device (API -> http://localhost:8080)..."
-    flutter run --dart-define-from-file=env/local-usb.json
+    flutter run --flavor local --dart-define-from-file=env/local-usb.json
     ;;
   build-apk)
     echo "[*] Building Android Debug APK for local USB (adb reverse -> http://localhost:8080)..."
-    flutter build apk --debug --dart-define-from-file=env/local-usb.json
-    echo "[OK] APK ready: mobile-flutter/app/build/app/outputs/flutter-apk/app-debug.apk"
-    echo "     Install: adb install -r mobile-flutter/app/build/app/outputs/flutter-apk/app-debug.apk"
+    flutter build apk --debug --flavor local --dart-define-from-file=env/local-usb.json
+    echo "[OK] APK ready: mobile-flutter/app/build/app/outputs/flutter-apk/app-local-debug.apk"
+    echo "     Install: adb install -r mobile-flutter/app/build/app/outputs/flutter-apk/app-local-debug.apk"
     echo "     Before opening app via USB: adb reverse tcp:8080 tcp:8080 && adb reverse tcp:8081 tcp:8081"
     ;;
   build-apk-emulator)
     echo "[*] Building Android Debug APK for Android Emulator (http://10.0.2.2:8080)..."
-    flutter build apk --debug --dart-define-from-file=env/local-emulator.json
-    echo "[OK] APK ready: mobile-flutter/app/build/app/outputs/flutter-apk/app-debug.apk"
+    flutter build apk --debug --flavor local --dart-define-from-file=env/local-emulator.json
+    echo "[OK] APK ready: mobile-flutter/app/build/app/outputs/flutter-apk/app-local-debug.apk"
     ;;
   build-apk-lan)
     LAN_IP="${2:-}"
@@ -42,11 +42,11 @@ case "$CMD" in
       exit 1
     fi
     echo "[*] Building Android Debug APK for LAN IP http://$LAN_IP:8080..."
-    flutter build apk --debug \
+    flutter build apk --debug --flavor local \
       --dart-define="API_BASE_URL=http://${LAN_IP}:8080" \
       --dart-define="KEYCLOAK_ISSUER=http://${LAN_IP}:8081/realms/water-smart-bill" \
       --dart-define="DEV_DEMO_TOKEN=demo-jwt-role-tabwater_staff-local"
-    echo "[OK] APK ready: mobile-flutter/app/build/app/outputs/flutter-apk/app-debug.apk"
+    echo "[OK] APK ready: mobile-flutter/app/build/app/outputs/flutter-apk/app-local-debug.apk"
     ;;
   *)
     echo "Usage: $0 [emulator|usb|build-apk|build-apk-emulator|build-apk-lan <IP>]"
