@@ -1,0 +1,148 @@
+name: Mobile Release (Firebase App Distribution)
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Target environment
+        type: choice
+        options:
+          - prod
+          - local
+        default: prod
+      platform:
+        description: Target platform
+        type: choice
+        options:
+          - android
+          - ios
+          - both
+        default: android
+      groups:
+        description: Firebase tester groups (comma-separated)
+        type: string
+        required: false
+        default: qa
+      note:
+        description: Extra release note for QA
+        type: string
+        required: false
+        default: ""
+  push:
+    tags:
+      - "qa-*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ${{ (github.event_name == 'push' || github.event.inputs.platform == 'android') && 'ubuntu-latest' || 'macos-14' }}
+    timeout-minutes: 60
+    environment: ${{ github.event.inputs.env || 'prod' }}
+    defaults:
+      run:
+        working-directory: mobile-flutter
+    env:
+      CI: "true"
+      BUNDLE_GEMFILE: ${{ github.workspace }}/mobile-flutter/Gemfile
+      APP_NAME: Water Smart Bill
+      GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/mobile-flutter/firebase-sa.json
+      ASC_KEY_PATH: ${{ github.workspace }}/mobile-flutter/AuthKey.p8
+      BUILD_NUMBER: ${{ github.run_number }}
+      INPUT_ENV: ${{ github.event.inputs.env || 'prod' }}
+      INPUT_PLATFORM: ${{ github.event.inputs.platform || 'android' }}
+      INPUT_GROUPS: ${{ github.event.inputs.groups || 'qa' }}
+      INPUT_NOTE: ${{ github.event.inputs.note || '' }}
+      FIREBASE_ANDROID_APP_ID_PROD: ${{ secrets.FIREBASE_ANDROID_APP_ID_PROD }}
+      FIREBASE_ANDROID_APP_ID_LOCAL: ${{ secrets.FIREBASE_ANDROID_APP_ID_LOCAL }}
+      FIREBASE_IOS_APP_ID_PROD: ${{ secrets.FIREBASE_IOS_APP_ID_PROD }}
+      FIREBASE_IOS_APP_ID_LOCAL: ${{ secrets.FIREBASE_IOS_APP_ID_LOCAL }}
+      LOCAL_API_URL: ${{ secrets.LOCAL_API_URL }}
+      LOCAL_KEYCLOAK_ISSUER: ${{ secrets.LOCAL_KEYCLOAK_ISSUER }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+      JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+      JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Set up Ruby & Fastlane
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: true
+          working-directory: mobile-flutter
+
+      - name: Restore signing and service credentials
+        env:
+          FIREBASE_SA_JSON_B64: ${{ secrets.FIREBASE_SA_JSON_B64 }}
+          PROD_ENV_JSON_B64: ${{ secrets.PROD_ENV_JSON_B64 }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
+        run: |
+          umask 077
+          printf '%s' "$FIREBASE_SA_JSON_B64" | base64 -d > firebase-sa.json
+
+          if [ "$INPUT_ENV" = "prod" ] && [ -n "$PROD_ENV_JSON_B64" ]; then
+            printf '%s' "$PROD_ENV_JSON_B64" | base64 -d > app/env/server.json
+          fi
+
+          if [ "$INPUT_PLATFORM" = "android" ] || [ "$INPUT_PLATFORM" = "both" ]; then
+            if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+              printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > app/android/app/upload-keystore.jks
+              cat > app/android/key.properties <<EOF
+          storeFile=app/upload-keystore.jks
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+            fi
+          fi
+
+          if [ "$INPUT_PLATFORM" = "ios" ] || [ "$INPUT_PLATFORM" = "both" ]; then
+            if [ -n "$ASC_KEY_P8_B64" ]; then
+              printf '%s' "$ASC_KEY_P8_B64" | base64 -d > AuthKey.p8
+            fi
+          fi
+
+      - name: Release to Firebase App Distribution
+        run: |
+          ./scripts/release.sh \
+            -e "$INPUT_ENV" \
+            -p "$INPUT_PLATFORM" \
+            -g "$INPUT_GROUPS" \
+            -n "$INPUT_NOTE" \
+            -y
+
+      - name: Clean up decoded credentials
+        if: always()
+        run: |
+          rm -f firebase-sa.json AuthKey.p8 app/env/server.json app/env/lan.local.json \
+                app/android/key.properties app/android/app/upload-keystore.jks

@@ -1,0 +1,44 @@
+default_platform(:android)
+
+platform :android do
+  desc "Build release APK and upload to Firebase App Distribution"
+  lane :distribute do |options|
+    env = (options[:env] || ENV["ENVIRONMENT"] || "prod").to_s
+    UI.user_error!("Invalid env '#{env}' (expected 'local' or 'prod')") unless %w[local prod].include?(env)
+
+    app_id_var = "FIREBASE_ANDROID_APP_ID_#{env.upcase}"
+    app_id = ENV[app_id_var].to_s
+    UI.user_error!("#{app_id_var} is not set in environment / .env") if app_id.empty?
+
+    define_file = ENV["DEFINE_FILE"].to_s
+    UI.user_error!("DEFINE_FILE is not set or missing: #{define_file}") if define_file.empty? || !File.exist?(define_file)
+
+    creds_file = ENV["GOOGLE_APPLICATION_CREDENTIALS"].to_s
+    UI.user_error!("GOOGLE_APPLICATION_CREDENTIALS is missing: #{creds_file}") if creds_file.empty? || !File.exist?(creds_file)
+
+    build_number = (ENV["BUILD_NUMBER"] || "1").to_s
+    app_dir = File.expand_path("../..", __dir__)
+
+    Dir.chdir(app_dir) do
+      sh(
+        "flutter", "build", "apk",
+        "--release",
+        "--flavor", env,
+        "--build-number=#{build_number}",
+        "--dart-define-from-file=#{define_file}"
+      )
+    end
+
+    apk_path = File.join(app_dir, "build/app/outputs/flutter-apk/app-#{env}-release.apk")
+    UI.user_error!("Built APK not found at #{apk_path}") unless File.exist?(apk_path)
+
+    firebase_app_distribution(
+      app: app_id,
+      android_artifact_type: "APK",
+      android_artifact_path: apk_path,
+      groups: ENV["FIREBASE_TESTER_GROUPS"] || "qa",
+      release_notes_file: ENV["RELEASE_NOTES_FILE"],
+      service_credentials_file: creds_file
+    )
+  end
+end

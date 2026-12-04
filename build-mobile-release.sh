@@ -127,9 +127,11 @@ if ! command -v flutter >/dev/null 2>&1; then
 fi
 
 DART_DEFINES=()
+FLAVOR="prod"
 
 case "$TARGET" in
   local-usb)
+    FLAVOR="local"
     echo "[*] Target: local-usb (adb reverse -> http://localhost:8080)"
     DART_DEFINES+=(--dart-define-from-file=env/local-usb.json)
     if [ "$NO_DEMO_TOKEN" = "true" ]; then
@@ -137,6 +139,7 @@ case "$TARGET" in
     fi
     ;;
   local-emulator)
+    FLAVOR="local"
     echo "[*] Target: local-emulator (http://10.0.2.2:8080)"
     DART_DEFINES+=(--dart-define-from-file=env/local-emulator.json)
     if [ "$NO_DEMO_TOKEN" = "true" ]; then
@@ -182,7 +185,7 @@ case "$TARGET" in
     ;;
 esac
 
-BUILD_ARGS=(--release)
+BUILD_ARGS=(--release --flavor "$FLAVOR")
 if [ "$FORMAT" = "apk" ]; then
   SUBCMD="apk"
   if [ "$SPLIT_PER_ABI" = "true" ]; then
@@ -209,21 +212,21 @@ if [ "$FORMAT" = "apk" ]; then
   OUT_DIR="${APP_DIR}/build/app/outputs/flutter-apk"
   if [ "$SPLIT_PER_ABI" = "true" ]; then
     echo "[OK] Release APKs ready in: mobile-flutter/app/build/app/outputs/flutter-apk/"
-    ls -lh "${OUT_DIR}"/app-*-release.apk
+    ls -lh "${OUT_DIR}"/app-*-"${FLAVOR}"-release.apk 2>/dev/null || ls -lh "${OUT_DIR}"/app-*-release.apk
   else
-    APK_PATH="${OUT_DIR}/app-release.apk"
-    echo "[OK] Release APK ready: mobile-flutter/app/build/app/outputs/flutter-apk/app-release.apk"
+    APK_PATH="${OUT_DIR}/app-${FLAVOR}-release.apk"
+    echo "[OK] Release APK ready: mobile-flutter/app/build/app/outputs/flutter-apk/app-${FLAVOR}-release.apk"
     ls -lh "$APK_PATH"
     if command -v shasum >/dev/null 2>&1; then
       shasum -a 256 "$APK_PATH"
     elif command -v sha256sum >/dev/null 2>&1; then
       sha256sum "$APK_PATH"
     fi
-    echo "     Install: adb install -r mobile-flutter/app/build/app/outputs/flutter-apk/app-release.apk"
+    echo "     Install: adb install -r mobile-flutter/app/build/app/outputs/flutter-apk/app-${FLAVOR}-release.apk"
   fi
 else
-  AAB_PATH="${APP_DIR}/build/app/outputs/bundle/release/app-release.aab"
-  echo "[OK] Release AAB ready: mobile-flutter/app/build/app/outputs/bundle/release/app-release.aab"
+  AAB_PATH="${APP_DIR}/build/app/outputs/bundle/${FLAVOR}Release/app-${FLAVOR}-release.aab"
+  echo "[OK] Release AAB ready: mobile-flutter/app/build/app/outputs/bundle/${FLAVOR}Release/app-${FLAVOR}-release.aab"
   ls -lh "$AAB_PATH"
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$AAB_PATH"

@@ -1,0 +1,2 @@
+app_identifier(ENV["IOS_BUNDLE_ID"] || "th.go.watersmartbill.app")
+team_id(ENV["APPLE_TEAM_ID"]) if ENV["APPLE_TEAM_ID"] && !ENV["APPLE_TEAM_ID"].empty?
