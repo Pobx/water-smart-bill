@@ -106,11 +106,11 @@ class BootstrapController extends Notifier<BootstrapState> {
       return result;
     } on DioException catch (e) {
       if (!ref.mounted) return null;
-      state = BootstrapError(e.message ?? 'ไม่สามารถดาวน์โหลดข้อมูลออฟไลน์ได้');
+      state = BootstrapError(formatBootstrapDioError(e));
       return null;
-    } catch (e) {
+    } catch (_) {
       if (!ref.mounted) return null;
-      state = BootstrapError(e.toString());
+      state = const BootstrapError('ไม่สามารถดาวน์โหลดข้อมูลออฟไลน์ได้ กรุณาลองใหม่');
       return null;
     }
   }
@@ -133,4 +133,23 @@ class BootstrapController extends Notifier<BootstrapState> {
       _silentInFlight = false;
     }
   }
+}
+
+/// Formats Dio errors into concise user-friendly Thai messages instead of
+/// exposing raw English `DioException` stack/boilerplate text in the UI.
+String formatBootstrapDioError(DioException e) {
+  final status = e.response?.statusCode;
+  if (status == null) {
+    return 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาตรวจสอบอินเทอร์เน็ตหรือ Wi-Fi';
+  }
+  if (status == 401) {
+    return 'เซสชันหมดอายุหรือสิทธิ์ไม่ถูกต้อง กรุณาเข้าสู่ระบบใหม่อีกครั้ง';
+  }
+  if (status == 403) {
+    return 'บัญชีนี้ไม่มีสิทธิ์เข้าถึงข้อมูลสายจดมิเตอร์';
+  }
+  if (status >= 500) {
+    return 'เซิร์ฟเวอร์ขัดข้องชั่วคราว (HTTP $status) กรุณาลองใหม่อีกครั้ง';
+  }
+  return 'ไม่สามารถดาวน์โหลดข้อมูลได้ (HTTP $status) กรุณาลองใหม่';
 }
