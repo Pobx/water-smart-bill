@@ -35,7 +35,7 @@ export const MENU_ITEMS: MenuItem[] = [
     label: '2. อัตราค่าน้ำ & ทะเบียนมิเตอร์น้ำ',
     shortLabel: 'อัตราค่าน้ำ & มิเตอร์',
     icon: '📊',
-    allowedRoles: ['admin', 'tabwater_staff', 'finance_staff'],
+    allowedRoles: ['admin'],
     description: 'กำหนดอัตราค่าน้ำขั้นบันได และค้นหาทะเบียนมิเตอร์น้ำ',
   },
   {

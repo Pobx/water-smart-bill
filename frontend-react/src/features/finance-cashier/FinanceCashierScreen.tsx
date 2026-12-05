@@ -93,7 +93,7 @@ export function FinanceCashierScreen({ token, invoices, onInvoicePaid }: Finance
             ยอดจัดเก็บรวม
           </div>
           <div className="text-2xl font-bold text-emerald-600 mt-2">
-            ฿{report?.total_collected.toLocaleString('th-TH', { minimumFractionDigits: 2 }) ?? '0.00'}
+            ฿{(report?.total_collected ?? 0).toLocaleString('th-TH', { minimumFractionDigits: 2 })}
           </div>
           <div className="text-xs text-slate-500 mt-1">
             เงินสด: ฿{(report?.total_cash ?? 0).toFixed(2)}
