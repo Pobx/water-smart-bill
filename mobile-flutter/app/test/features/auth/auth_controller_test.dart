@@ -575,10 +575,15 @@ void main() {
   });
 
   group('LoginScreen', () {
-    testWidgets('renders Keycloak PKCE button (56dp lg) and triggers login',
+    testWidgets(
+        'renders native username/password form (56dp lg button) and triggers loginWithPassword',
         (tester) async {
-      when(() => mockRepo.loginWithPkce())
-          .thenAnswer((_) async => initialSession);
+      when(
+        () => mockRepo.loginWithPassword(
+          username: 'somchai_staff',
+          password: 'water1234',
+        ),
+      ).thenAnswer((_) async => initialSession);
       when(() => mockStore.writeSession(initialSession))
           .thenAnswer((_) async {});
 
@@ -602,7 +607,16 @@ void main() {
       expect(find.byType(AppCard), findsOneWidget);
       expect(find.byType(AppBadge), findsOneWidget);
 
-      final buttonFinder = find.byType(AppButton);
+      await tester.enterText(
+        find.byKey(const Key('login_username_field')),
+        'somchai_staff',
+      );
+      await tester.enterText(
+        find.byKey(const Key('login_password_field')),
+        'water1234',
+      );
+
+      final buttonFinder = find.byKey(const Key('login_submit_button'));
       expect(buttonFinder, findsOneWidget);
       expect(tester.getSize(buttonFinder).height, greaterThanOrEqualTo(56));
 
@@ -610,7 +624,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(authenticatedCalled, isTrue);
-      verify(() => mockRepo.loginWithPkce()).called(1);
+      verify(
+        () => mockRepo.loginWithPassword(
+          username: 'somchai_staff',
+          password: 'water1234',
+        ),
+      ).called(1);
     });
   });
 }

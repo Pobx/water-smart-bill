@@ -1,7 +1,8 @@
 import 'dart:async';
 
+import 'package:app/core/auth/device_identity.dart';
 import 'package:app/features/auth/application/pin_controller.dart';
-import 'package:app/features/auth/data/keycloak_auth_repository.dart';
+import 'package:app/features/auth/data/backend_auth_repository.dart';
 import 'package:app/features/auth/data/secure_token_store.dart';
 import 'package:app/features/auth/domain/auth_models.dart';
 import 'package:app/features/auth/domain/auth_repository.dart';
@@ -12,7 +13,9 @@ final tokenStoreProvider = Provider<TokenStore>((ref) {
 });
 
 final authRepositoryProvider = Provider<AuthRepository>((ref) {
-  return KeycloakAuthRepository();
+  return BackendAuthRepository(
+    deviceIdentity: ref.watch(deviceIdentityServiceProvider),
+  );
 });
 
 final authControllerProvider = NotifierProvider<AuthController, AuthState>(
@@ -46,6 +49,27 @@ class AuthController extends Notifier<AuthState> {
     state = const AuthLoading();
     try {
       final session = await _authRepository.loginWithPkce();
+      await _tokenStore.writeSession(session);
+      state = AuthAuthenticated(session);
+      return session;
+    } on AuthFailure catch (failure) {
+      state = AuthUnauthenticated(lastFailure: failure);
+      return null;
+    }
+  }
+
+  /// Native username/password login via Go Backend BFF (atomically registers
+  /// single-device session on the server).
+  Future<AuthSession?> loginWithPassword({
+    required String username,
+    required String password,
+  }) async {
+    state = const AuthLoading();
+    try {
+      final session = await _authRepository.loginWithPassword(
+        username: username,
+        password: password,
+      );
       await _tokenStore.writeSession(session);
       state = AuthAuthenticated(session);
       return session;

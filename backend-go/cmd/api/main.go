@@ -64,14 +64,16 @@ func main() {
 	specBytes, _ := os.ReadFile(openAPIPath)
 
 	srv := rest.NewServer(rest.ServerConfig{
-		AppEnv:          appEnv,
-		Verifier:        verifier,
-		Blacklist:       bl,
-		SessionRegistry: sessReg,
-		WaterService:    svc,
-		UploadDir:       uploadDir,
-		OpenAPISpec:     specBytes,
-		AllowDemoTokens: !strings.EqualFold(appEnv, "production"),
+		AppEnv:           appEnv,
+		Verifier:         verifier,
+		Blacklist:        bl,
+		SessionRegistry:  sessReg,
+		WaterService:     svc,
+		UploadDir:        uploadDir,
+		OpenAPISpec:      specBytes,
+		AllowDemoTokens:  !strings.EqualFold(appEnv, "production"),
+		KeycloakTokenURL: getenv("KEYCLOAK_TOKEN_URL", "http://keycloak:8080/realms/water-smart-bill/protocol/openid-connect/token"),
+		KeycloakClientID: getenv("KEYCLOAK_CLIENT_ID", "water-web"),
 	})
 
 	log.Printf("Starting Water Smart Bill API on %s (env=%s)", httpAddr, appEnv)

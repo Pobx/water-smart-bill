@@ -17,14 +17,16 @@ import (
 )
 
 type ServerConfig struct {
-	AppEnv          string
-	Verifier        ports.TokenVerifierInterface
-	Blacklist       ports.TokenBlacklistInterface
-	SessionRegistry ports.SessionRegistryInterface
-	WaterService    ports.WaterBillServiceInterface
-	UploadDir       string
-	OpenAPISpec     []byte
-	AllowDemoTokens bool
+	AppEnv           string
+	Verifier         ports.TokenVerifierInterface
+	Blacklist        ports.TokenBlacklistInterface
+	SessionRegistry  ports.SessionRegistryInterface
+	WaterService     ports.WaterBillServiceInterface
+	UploadDir        string
+	OpenAPISpec      []byte
+	AllowDemoTokens  bool
+	KeycloakTokenURL string
+	KeycloakClientID string
 }
 
 func NewServer(cfg ServerConfig) *echo.Echo {
@@ -96,6 +98,9 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 		sessionReg = session.NewStore("")
 	}
 	cfg.SessionRegistry = sessionReg
+
+	// Public Native Mobile Auth BFF (Keycloak Direct Grant + Atomic Single-Device Session)
+	registerAuthBFFRoutes(e, cfg)
 
 	// Protected API Group (Keycloak JWT + Redis Blacklist + Single-Device Session Check)
 	api := e.Group("/api/v1", authMiddleware(cfg))
