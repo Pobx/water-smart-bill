@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:app/core/db/app_database.dart';
+import 'package:app/features/bootstrap/application/bootstrap_controller.dart';
 import 'package:app/features/bootstrap/data/bootstrap_repository.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
@@ -129,5 +130,30 @@ void main() {
     expect(second.notModified, isTrue);
     expect(sentIfNoneMatch, '"abc123etag"');
     expect(routeCalls, 1); // Not called again on 304!
+  });
+
+  test('formatBootstrapDioError maps 401/500/offline to concise Thai text', () {
+    final req = RequestOptions(path: '/api/v1/mobile/bootstrap');
+    final err401 = DioException.badResponse(
+      statusCode: 401,
+      requestOptions: req,
+      response: Response(requestOptions: req, statusCode: 401),
+    );
+    final msg401 = formatBootstrapDioError(err401);
+    expect(msg401, contains('เข้าสู่ระบบใหม่'));
+    expect(msg401, isNot(contains('validateStatus')));
+
+    final err500 = DioException.badResponse(
+      statusCode: 500,
+      requestOptions: req,
+      response: Response(requestOptions: req, statusCode: 500),
+    );
+    expect(formatBootstrapDioError(err500), contains('HTTP 500'));
+
+    final errNet = DioException.connectionError(
+      requestOptions: req,
+      reason: 'SocketException',
+    );
+    expect(formatBootstrapDioError(errNet), contains('อินเทอร์เน็ต'));
   });
 }
