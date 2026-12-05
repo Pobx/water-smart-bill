@@ -1,4 +1,4 @@
-import { apiRequest } from '@/shared/api/httpClient'
+import { apiRequest, resolveApiUrl } from '@/shared/api/httpClient'
 import type { WaterInvoiceItem } from '@/shared/types/waterSmartBill'
 
 export interface CollectionSummaryReport {
@@ -47,7 +47,7 @@ export const financeCashierApi = {
     if (token) {
       headers.Authorization = `Bearer ${token}`
     }
-    const res = await fetch(`/api/v1/water-bills/reports/collections${query}`, {
+    const res = await fetch(resolveApiUrl(`/api/v1/water-bills/reports/collections${query}`), {
       headers,
     })
     if (!res.ok) {
