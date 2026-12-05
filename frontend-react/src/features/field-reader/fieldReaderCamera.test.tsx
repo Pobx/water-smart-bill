@@ -63,11 +63,11 @@ describe('Field Reader Camera OCR (getUserMedia + Canvas Capture + Photo Upload)
       expect(screen.getByLabelText('กล้องสแกนมิเตอร์น้ำ')).toBeInTheDocument()
     })
 
-    // Click capture & run OCR
+    // Click capture & run OCR (photo must be discarded immediately after OCR)
     fireEvent.click(screen.getByRole('button', { name: /ถ่ายภาพและอ่านเลข OCR/i }))
 
     await waitFor(() => {
-      expect(screen.getByAltText('ภาพหน้าปัดมิเตอร์ที่ถ่าย')).toBeInTheDocument()
+      expect(screen.queryByAltText('ภาพหน้าปัดมิเตอร์ที่ถ่าย')).not.toBeInTheDocument()
       expect(stopTrack).toHaveBeenCalledTimes(1)
     })
 
@@ -114,7 +114,7 @@ describe('Field Reader Camera OCR (getUserMedia + Canvas Capture + Photo Upload)
     await waitFor(() => {
       const readingInput = screen.getByLabelText('เลขมิเตอร์ครั้งนี้') as HTMLInputElement
       expect(readingInput.value).toBe('168')
-      expect(screen.getByAltText('ภาพหน้าปัดมิเตอร์ที่ถ่าย')).toBeInTheDocument()
+      expect(screen.queryByAltText('ภาพหน้าปัดมิเตอร์ที่ถ่าย')).not.toBeInTheDocument()
     })
   })
 })

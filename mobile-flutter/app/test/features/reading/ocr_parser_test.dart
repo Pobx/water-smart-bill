@@ -272,17 +272,14 @@ void main() {
           confidence: 0.92,
         );
 
-        controller.applyOcrCapture(
-          photoLocalPath: '/tmp/meter_101.jpg',
-          ocr: ocrResult,
-        );
+        controller.applyOcrCapture(ocr: ocrResult);
 
         final state = container.read(readingFormControllerProvider(101));
         expect(state, isA<ReadingEditing>());
         final editing = state as ReadingEditing;
         expect(editing.inputText, '135');
         expect(editing.parsedCurrentMeter, 135.0);
-        expect(editing.photoLocalPath, '/tmp/meter_101.jpg');
+        expect(editing.photoLocalPath, isNull);
         expect(editing.ocrResult, ocrResult);
         expect(editing.breakdown?.totalPayable, 101.65);
 
@@ -290,13 +287,13 @@ void main() {
         final readingsBeforeSave = await db.select(db.readings).get();
         expect(readingsBeforeSave, isEmpty);
 
-        // Staff can still edit digits manually while preserving photoLocalPath
+        // Staff can still edit digits manually without storing any photo path
         controller.backspace();
         controller.appendKey('6');
         final edited =
             container.read(readingFormControllerProvider(101)) as ReadingEditing;
         expect(edited.inputText, '136');
-        expect(edited.photoLocalPath, '/tmp/meter_101.jpg');
+        expect(edited.photoLocalPath, isNull);
       },
     );
   });

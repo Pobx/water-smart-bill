@@ -140,13 +140,13 @@ class ReadingFormController extends Notifier<ReadingFormState> {
     );
   }
 
-  /// Applies a captured meter photo and optional on-device OCR parse result.
+  /// Applies an ephemeral on-device OCR parse result (photo is already deleted).
   ///
   /// **ADR 0003 Assisted Input Constraint:** Always stays in [ReadingEditing]
   /// so field staff can review and manually edit digits before saving; NEVER
   /// auto-saves.
   void applyOcrCapture({
-    required String photoLocalPath,
+    String? photoLocalPath,
     OcrParseResult? ocr,
   }) {
     final current = _activeEditing;
@@ -158,7 +158,7 @@ class ReadingFormController extends Notifier<ReadingFormState> {
     state = _buildEditingState(
       context: current.context,
       inputText: nextInput,
-      photoLocalPath: photoLocalPath,
+      photoLocalPath: null,
       ocrResult: ocr,
     );
   }
@@ -192,7 +192,7 @@ class ReadingFormController extends Notifier<ReadingFormState> {
         breakdown: breakdown,
         enqueuePrint: enqueuePrint,
         recordedBy: recordedBy,
-        photoLocalPath: current.photoLocalPath,
+        photoLocalPath: null,
         ocrText: current.ocrResult?.digits,
         ocrConfidence: current.ocrResult?.confidence,
       );

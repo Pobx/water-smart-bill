@@ -209,7 +209,7 @@ void main() {
 
   group('SyncEngine', () {
     test(
-      '1. uploads pending photo before batch sync and sends returned photo_url',
+      '1. skips photo upload (ephemeral OCR-only) and syncs reading directly with OCR metadata',
       () async {
         await _insertPendingReading(
           db,
@@ -221,16 +221,6 @@ void main() {
         );
 
         final adapter = _MockHttpClientAdapter((options, captured) async {
-          if (options.path == '/api/v1/tabwater/readings/photo') {
-            return _jsonResponse(
-              {
-                'photo_url': '/uploads/meters/abc-123.jpg',
-                'mime_type': 'image/jpeg',
-                'size_bytes': 4,
-              },
-              statusCode: 201,
-            );
-          }
           if (options.path == '/api/v1/tabwater/readings/sync') {
             return _jsonResponse({
               'total_received': 1,
@@ -256,34 +246,27 @@ void main() {
 
         final result = await engine.syncPending();
 
-        expect(result.photosUploaded, 1);
+        expect(result.photosUploaded, 0);
         expect(result.syncedCount, 1);
         expect(result.failedCount, 0);
         expect(result.nextBackoff, isNull);
 
-        // Verify order: photo upload MUST run before batch sync.
-        expect(adapter.requests, hasLength(2));
-        expect(adapter.requests[0].path, '/api/v1/tabwater/readings/photo');
-        expect(
-          adapter.requests[0].contentType,
-          contains('multipart/form-data'),
-        );
-        expect(adapter.requests[1].path, '/api/v1/tabwater/readings/sync');
+        // Verify /readings/photo is NEVER called; only batch sync runs.
+        expect(adapter.requests, hasLength(1));
+        expect(adapter.requests[0].path, '/api/v1/tabwater/readings/sync');
 
-        final syncPayload = adapter.requests[1].jsonBody;
+        final syncPayload = adapter.requests[0].jsonBody;
         final readingsList = syncPayload['readings'] as List<dynamic>;
         expect(readingsList, hasLength(1));
         final sent = readingsList.first as Map<String, dynamic>;
         expect(sent['client_reading_id'], 'read-photo-1');
-        expect(sent['reading_photo_url'], '/uploads/meters/abc-123.jpg');
+        expect(sent['reading_photo_url'], '');
         expect(sent['ocr_text'], '00110');
         expect(sent['ocr_confidence'], 0.94);
 
         final updated = await (db.select(db.readings)
               ..where((r) => r.clientReadingId.equals('read-photo-1')))
             .getSingle();
-        expect(updated.photoStatus, 'uploaded');
-        expect(updated.photoRemoteUrl, '/uploads/meters/abc-123.jpg');
         expect(updated.syncStatus, 'synced');
         expect(updated.serverInvoiceId, 5001);
         expect(updated.serverTotal, 69.55);

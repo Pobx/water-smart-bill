@@ -72,10 +72,7 @@ class _ReadingScreenState extends ConsumerState<ReadingScreen> {
       ),
     );
     if (!mounted || result == null) return;
-    controller.applyOcrCapture(
-      photoLocalPath: result.photoLocalPath,
-      ocr: result.ocrResult,
-    );
+    controller.applyOcrCapture(ocr: result.ocrResult);
   }
 
   @override
@@ -312,9 +309,9 @@ class _ReadingBody extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          photoLocalPath != null
-                              ? 'แนบรูปถ่ายมิเตอร์แล้ว (ถ่ายใหม่ได้)'
-                              : 'ช่วยอ่านเลขหน้าปัดอัตโนมัติ (แก้ไขได้เสมอ)',
+                          ocrResult != null && ocrResult!.hasReading
+                              ? 'อ่านเลขจาก OCR แล้ว (ลบรูปอัตโนมัติ)'
+                              : 'สแกนเลขหน้าปัดด้วย OCR (ลบรูปทันทีหลังอ่าน)',
                           style: textTheme.bodySmall?.copyWith(
                             color: tokens.mutedForeground,
                           ),
@@ -325,7 +322,7 @@ class _ReadingBody extends StatelessWidget {
                   const SizedBox(width: AppSpacing.sm),
                   AppButton(
                     key: const ValueKey('open_ocr_camera_button'),
-                    label: photoLocalPath != null ? 'ถ่ายใหม่' : 'เปิดกล้อง',
+                    label: ocrResult != null ? 'สแกนใหม่' : 'เปิดกล้อง',
                     icon: Icons.camera_alt_outlined,
                     variant: AppButtonVariant.secondary,
                     size: AppButtonSize.md,

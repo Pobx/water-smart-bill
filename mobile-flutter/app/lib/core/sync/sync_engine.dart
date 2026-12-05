@@ -207,19 +207,9 @@ class SyncEngine {
           ..where((r) => r.syncStatus.equals('syncing')))
         .write(const ReadingsCompanion(syncStatus: Value('pending')));
 
-    // Step 1: Upload pending photos before syncing their readings.
-    final pendingPhotos = await (_db.select(_db.readings)
-          ..where(
-            (r) =>
-                r.syncStatus.equals('pending') &
-                r.photoStatus.equals('pending') &
-                r.photoLocalPath.isNotNull(),
-          )
-          ..orderBy([
-            (r) => OrderingTerm.asc(r.recordedAt),
-            (r) => OrderingTerm.asc(r.clientReadingId),
-          ]))
-        .get();
+    // Meter photos are ephemeral for on-device OCR only and are never uploaded.
+    // Skip any legacy photo_local_path rows and sync readings directly.
+    final pendingPhotos = const <Reading>[];
 
     for (final reading in pendingPhotos) {
       final localPath = reading.photoLocalPath?.trim() ?? '';
