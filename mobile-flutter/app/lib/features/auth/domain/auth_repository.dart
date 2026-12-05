@@ -1,8 +1,13 @@
 import 'package:app/features/auth/domain/auth_models.dart';
 
-/// Remote OIDC / Keycloak authentication contract.
+/// Remote authentication contract.
 abstract interface class AuthRepository {
   Future<AuthSession> loginWithPkce();
+
+  Future<AuthSession> loginWithPassword({
+    required String username,
+    required String password,
+  });
 
   Future<AuthSession> refreshSession(String refreshToken);
 

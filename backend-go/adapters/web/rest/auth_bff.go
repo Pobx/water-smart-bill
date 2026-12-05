@@ -1,0 +1,192 @@
+package rest
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/labstack/echo/v4"
+
+	"github.com/pobx/water-smart-bill/backend-go/adapters/web/rest/handler"
+)
+
+type keycloakTokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	IDToken      string `json:"id_token"`
+	ExpiresIn    int    `json:"expires_in"`
+	TokenType    string `json:"token_type"`
+	Error        string `json:"error"`
+	ErrorDesc    string `json:"error_description"`
+}
+
+func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
+	tokenURL := strings.TrimSpace(cfg.KeycloakTokenURL)
+	if tokenURL == "" {
+		tokenURL = "http://keycloak:8080/realms/water-smart-bill/protocol/openid-connect/token"
+	}
+	clientID := strings.TrimSpace(cfg.KeycloakClientID)
+	if clientID == "" {
+		clientID = "water-web"
+	}
+	httpClient := &http.Client{Timeout: 12 * time.Second}
+
+	// POST /api/v1/auth/login — Native mobile login via Keycloak Direct Grant + atomic Single-Device registration
+	e.POST("/api/v1/auth/login", func(c echo.Context) error {
+		var body struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+			DeviceID string `json:"device_id"`
+		}
+		if err := c.Bind(&body); err != nil {
+			return handler.WriteProblem(c, http.StatusBadRequest, "Bad Request", "รูปแบบข้อมูลเข้าสู่ระบบไม่ถูกต้อง")
+		}
+		username := strings.TrimSpace(body.Username)
+		password := body.Password
+		if username == "" || password == "" {
+			return handler.WriteProblem(c, http.StatusBadRequest, "Bad Request", "กรุณากรอกชื่อผู้ใช้งานและรหัสผ่าน")
+		}
+		deviceID := strings.TrimSpace(c.Request().Header.Get("X-Device-Id"))
+		if deviceID == "" {
+			deviceID = strings.TrimSpace(body.DeviceID)
+		}
+
+		form := url.Values{
+			"grant_type": {"password"},
+			"client_id":  {clientID},
+			"username":   {username},
+			"password":   {password},
+			"scope":      {"openid profile email"},
+		}
+		tokResp, statusCode, err := callKeycloakToken(c.Request().Context(), httpClient, tokenURL, form)
+		if err != nil {
+			return handler.WriteProblem(c, http.StatusBadGateway, "Auth Service Unavailable", "ไม่สามารถเชื่อมต่อระบบยืนยันตัวตนได้ กรุณาลองใหม่อีกครั้ง")
+		}
+		if statusCode == http.StatusUnauthorized || statusCode == http.StatusBadRequest || tokResp.AccessToken == "" {
+			return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง")
+		}
+
+		sub, jti := extractJWTSubAndJTI(tokResp.AccessToken)
+		revokedPrev := false
+		if cfg.SessionRegistry != nil && sub != "" && deviceID != "" {
+			prev, regErr := cfg.SessionRegistry.RegisterSession(c.Request().Context(), sub, deviceID, jti, 30*24*time.Hour)
+			if regErr == nil && prev != nil && prev.DeviceID != deviceID {
+				revokedPrev = true
+				if cfg.Blacklist != nil && prev.JTI != "" {
+					_ = cfg.Blacklist.RevokeToken(c.Request().Context(), prev.JTI, time.Now().Add(24*time.Hour))
+				}
+			}
+		}
+
+		return c.JSON(http.StatusOK, map[string]any{
+			"access_token":     tokResp.AccessToken,
+			"refresh_token":    tokResp.RefreshToken,
+			"id_token":         tokResp.IDToken,
+			"expires_in":       tokResp.ExpiresIn,
+			"token_type":       tokResp.TokenType,
+			"revoked_previous": revokedPrev,
+		})
+	})
+
+	// POST /api/v1/auth/refresh — Refresh tokens while enforcing single-device ownership
+	e.POST("/api/v1/auth/refresh", func(c echo.Context) error {
+		var body struct {
+			RefreshToken string `json:"refresh_token"`
+			DeviceID     string `json:"device_id"`
+		}
+		if err := c.Bind(&body); err != nil {
+			return handler.WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid request body")
+		}
+		refreshToken := strings.TrimSpace(body.RefreshToken)
+		if refreshToken == "" {
+			return handler.WriteProblem(c, http.StatusBadRequest, "Bad Request", "refresh_token is required")
+		}
+		deviceID := strings.TrimSpace(c.Request().Header.Get("X-Device-Id"))
+		if deviceID == "" {
+			deviceID = strings.TrimSpace(body.DeviceID)
+		}
+
+		form := url.Values{
+			"grant_type":    {"refresh_token"},
+			"client_id":     {clientID},
+			"refresh_token": {refreshToken},
+		}
+		tokResp, statusCode, err := callKeycloakToken(c.Request().Context(), httpClient, tokenURL, form)
+		if err != nil {
+			return handler.WriteProblem(c, http.StatusBadGateway, "Auth Service Unavailable", "ไม่สามารถเชื่อมต่อระบบยืนยันตัวตนได้")
+		}
+		if statusCode >= 400 || tokResp.AccessToken == "" {
+			return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่")
+		}
+
+		sub, jti := extractJWTSubAndJTI(tokResp.AccessToken)
+		if cfg.SessionRegistry != nil && sub != "" && deviceID != "" {
+			active, verifyErr := cfg.SessionRegistry.VerifySession(c.Request().Context(), sub, deviceID)
+			if verifyErr == nil && !active {
+				// Revoked device tried to refresh -> immediately blacklist newly issued JTI and reject
+				if cfg.Blacklist != nil && jti != "" {
+					_ = cfg.Blacklist.RevokeToken(c.Request().Context(), jti, time.Now().Add(24*time.Hour))
+				}
+				return c.JSON(http.StatusUnauthorized, map[string]string{
+					"code":    "SESSION_REVOKED_OTHER_DEVICE",
+					"message": "บัญชีนี้ถูกเข้าสู่ระบบจากอุปกรณ์อื่น",
+				})
+			}
+			_, _ = cfg.SessionRegistry.RegisterSession(c.Request().Context(), sub, deviceID, jti, 30*24*time.Hour)
+		}
+
+		return c.JSON(http.StatusOK, map[string]any{
+			"access_token":  tokResp.AccessToken,
+			"refresh_token": tokResp.RefreshToken,
+			"id_token":      tokResp.IDToken,
+			"expires_in":    tokResp.ExpiresIn,
+			"token_type":    tokResp.TokenType,
+		})
+	})
+}
+
+func callKeycloakToken(ctx context.Context, client *http.Client, tokenURL string, form url.Values) (keycloakTokenResponse, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return keycloakTokenResponse{}, 0, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return keycloakTokenResponse{}, 0, err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return keycloakTokenResponse{}, resp.StatusCode, err
+	}
+	var parsed keycloakTokenResponse
+	_ = json.Unmarshal(raw, &parsed)
+	return parsed, resp.StatusCode, nil
+}
+
+func extractJWTSubAndJTI(rawJWT string) (string, string) {
+	parts := strings.Split(rawJWT, ".")
+	if len(parts) < 2 {
+		return "", ""
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", ""
+	}
+	var payload struct {
+		Sub string `json:"sub"`
+		JTI string `json:"jti"`
+	}
+	if err := json.Unmarshal(decoded, &payload); err != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(payload.Sub), strings.TrimSpace(payload.JTI)
+}

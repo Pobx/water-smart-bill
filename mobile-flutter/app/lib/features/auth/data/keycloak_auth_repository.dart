@@ -171,6 +171,16 @@ class KeycloakAuthRepository implements AuthRepository {
   final KeycloakConfig _config;
 
   @override
+  Future<AuthSession> loginWithPassword({
+    required String username,
+    required String password,
+  }) {
+    throw const InvalidGrantFailure(
+      'KeycloakAuthRepository uses PKCE browser flow',
+    );
+  }
+
+  @override
   Future<AuthSession> loginWithPkce() async {
     try {
       final result = await _oidcClient.authorizeAndExchangeCode(_config);

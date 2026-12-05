@@ -1,5 +1,6 @@
 export 'application/auth_controller.dart';
 export 'application/pin_controller.dart';
+export 'data/backend_auth_repository.dart';
 export 'data/keycloak_auth_repository.dart';
 export 'data/pin_storage_service.dart';
 export 'data/secure_token_store.dart';

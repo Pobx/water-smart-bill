@@ -24,6 +24,22 @@ paths:
       responses:
         '200':
           description: OK
+  /api/v1/auth/login:
+    post:
+      summary: Native mobile username/password login via Keycloak BFF + atomic single-device registration
+      responses:
+        '200':
+          description: Access & refresh tokens issued
+        '401':
+          description: Invalid credentials
+  /api/v1/auth/refresh:
+    post:
+      summary: Refresh mobile access token with single-device ownership check
+      responses:
+        '200':
+          description: Refreshed tokens issued
+        '401':
+          description: Expired or SESSION_REVOKED_OTHER_DEVICE
   /api/v1/auth/logout:
     post:
       summary: Sign out and revoke active user session
