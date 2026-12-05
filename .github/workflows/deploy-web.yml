@@ -53,11 +53,30 @@ jobs:
           };
           EOF
 
+      - name: Resolve Firebase Service Account credentials
+        id: fb_auth
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_SA_JSON_B64: ${{ secrets.FIREBASE_SA_JSON_B64 }}
+        run: |
+          umask 077
+          if printf '%s' "$FIREBASE_SERVICE_ACCOUNT" | jq -e '.type == "service_account"' >/dev/null 2>&1; then
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > /tmp/firebase-hosting-sa.json
+          elif printf '%s' "$FIREBASE_SA_JSON_B64" | base64 -d 2>/dev/null | jq -e '.type == "service_account"' >/dev/null 2>&1; then
+            printf '%s' "$FIREBASE_SA_JSON_B64" | base64 -d > /tmp/firebase-hosting-sa.json
+          elif printf '%s' "$FIREBASE_SERVICE_ACCOUNT" | base64 -d 2>/dev/null | jq -e '.type == "service_account"' >/dev/null 2>&1; then
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT" | base64 -d > /tmp/firebase-hosting-sa.json
+          else
+            echo "[ERR] Neither FIREBASE_SERVICE_ACCOUNT nor FIREBASE_SA_JSON_B64 contains a valid Google Service Account JSON." >&2
+            exit 1
+          fi
+
       - name: Deploy to Firebase Hosting (app.wsbill.tech)
-        uses: FirebaseExtended/action-hosting-deploy@v0
-        with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          projectId: ${{ vars.FIREBASE_PROJECT_ID || 'water-smart-bill' }}
-          channelId: live
-          entryPoint: ./frontend-react
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: /tmp/firebase-hosting-sa.json
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || 'water-smart-bill' }}
+        run: npx --yes firebase-tools deploy --only hosting --project "$FIREBASE_PROJECT_ID" --non-interactive
+
+      - name: Clean up Service Account file
+        if: always()
+        run: rm -f /tmp/firebase-hosting-sa.json
