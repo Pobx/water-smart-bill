@@ -98,11 +98,10 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER || 'root' }}
-          VPS_SSH_KEY_PATH: ${{ runner.home }}/.ssh/vps_deploy_key
           TARGET_TAG: ${{ github.event.inputs.image_tag || needs.test-and-build.outputs.image_tag || 'latest' }}
         run: |
           chmod +x deploy/scripts/deploy-vps.sh
-          ./deploy/scripts/deploy-vps.sh --tag "$TARGET_TAG"
+          VPS_SSH_KEY_PATH="$HOME/.ssh/vps_deploy_key" ./deploy/scripts/deploy-vps.sh --tag "$TARGET_TAG"
 
       - name: Clean up SSH key
         if: always()
