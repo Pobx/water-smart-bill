@@ -19,14 +19,15 @@ describe('TierEditor', () => {
       />
     )
 
-    expect(screen.getByLabelText('ค่ารักษามาตรวัดน้ำ')).toHaveValue(10)
-    expect(screen.getByLabelText('ภาษีมูลค่าเพิ่ม VAT')).toHaveValue(7)
-    expect(screen.getByLabelText('หน่วยเริ่มต้น Tier 1')).toHaveValue(0)
-    expect(screen.getByLabelText('หน่วยสิ้นสุด Tier 1')).toHaveValue(10)
-    expect(screen.getByLabelText('ราคาต่อหน่วย Tier 1')).toHaveValue(5)
-    expect(screen.getByLabelText('หน่วยเริ่มต้น Tier 2')).toHaveValue(11)
-    expect(screen.getByLabelText('หน่วยสิ้นสุด Tier 2')).toHaveValue(50)
-    expect(screen.getByLabelText('ราคาต่อหน่วย Tier 2')).toHaveValue(8)
+    expect((screen.getByLabelText('ค่ารักษามาตรวัดน้ำ') as HTMLInputElement).type).toBe('text')
+    expect(screen.getByLabelText('ค่ารักษามาตรวัดน้ำ')).toHaveValue('10')
+    expect(screen.getByLabelText('ภาษีมูลค่าเพิ่ม VAT')).toHaveValue('7')
+    expect(screen.getByLabelText('หน่วยเริ่มต้น Tier 1')).toHaveValue('0')
+    expect(screen.getByLabelText('หน่วยสิ้นสุด Tier 1')).toHaveValue('10')
+    expect(screen.getByLabelText('ราคาต่อหน่วย Tier 1')).toHaveValue('5')
+    expect(screen.getByLabelText('หน่วยเริ่มต้น Tier 2')).toHaveValue('11')
+    expect(screen.getByLabelText('หน่วยสิ้นสุด Tier 2')).toHaveValue('50')
+    expect(screen.getByLabelText('ราคาต่อหน่วย Tier 2')).toHaveValue('8')
   })
 
   it('shows error when tier gap detected on save', async () => {
@@ -85,8 +86,8 @@ describe('TierEditor', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /เพิ่ม Tier/ }))
 
-    expect(screen.getByLabelText('หน่วยเริ่มต้น Tier 3')).toHaveValue(51)
-    expect(screen.getByLabelText('หน่วยสิ้นสุด Tier 3')).toHaveValue(null)
+    expect(screen.getByLabelText('หน่วยเริ่มต้น Tier 3')).toHaveValue('51')
+    expect(screen.getByLabelText('หน่วยสิ้นสุด Tier 3')).toHaveValue('')
   })
 
   it('removes a tier row and saves updated VAT, reserve fee, and tiers', async () => {

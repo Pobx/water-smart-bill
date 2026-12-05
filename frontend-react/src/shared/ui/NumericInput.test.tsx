@@ -66,4 +66,18 @@ describe('NumericInput (react-number-format)', () => {
     expect(input.value).toBe('1,234.56')
     expect(screen.getByTestId('raw-val').textContent).toBe('1234.56')
   })
+
+  it('enforces zero HTML type="number" inputs across all React components', () => {
+    const rawModules = import.meta.glob('../../**/*.tsx', {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    }) as Record<string, string>
+
+    const offenders = Object.entries(rawModules)
+      .filter(([file, content]) => !file.endsWith('.test.tsx') && /type\s*=\s*["']number["']/.test(content))
+      .map(([file]) => file)
+
+    expect(offenders).toEqual([])
+  })
 })
