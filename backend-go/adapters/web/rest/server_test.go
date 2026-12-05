@@ -2212,7 +2212,7 @@ func TestUploadMeterReadingPhoto(t *testing.T) {
 		UploadDir:    uploadDir,
 	})
 
-	// 1. Valid PNG photo upload by tabwater_staff -> 201 Created
+	// 1. Meter photo storage is disabled (ephemeral OCR-only) -> 410 Gone & zero files written
 	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
 	bOK, ctOK := buildIncidentMultipartRequest(t, nil, "photo", "meter.png", pngBytes)
 	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/tabwater/readings/photo", bOK)
@@ -2220,37 +2220,11 @@ func TestUploadMeterReadingPhoto(t *testing.T) {
 	okReq.Header.Set("Content-Type", ctOK)
 	okRec := httptest.NewRecorder()
 	srv.ServeHTTP(okRec, okReq)
-	if okRec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 Created for valid meter photo, got %d: %s", okRec.Code, okRec.Body.String())
-	}
-	var uploaded struct {
-		PhotoURL  string `json:"photo_url"`
-		MimeType  string `json:"mime_type"`
-		SizeBytes int    `json:"size_bytes"`
-	}
-	if err := json.Unmarshal(okRec.Body.Bytes(), &uploaded); err != nil {
-		t.Fatalf("unmarshal response failed: %v", err)
-	}
-	if !strings.HasPrefix(uploaded.PhotoURL, "/uploads/meters/") || !strings.HasSuffix(uploaded.PhotoURL, ".png") {
-		t.Fatalf("unexpected photo_url: %q", uploaded.PhotoURL)
-	}
-	if uploaded.MimeType != "image/png" || uploaded.SizeBytes != len(pngBytes) {
-		t.Fatalf("unexpected upload metadata: %+v", uploaded)
+	if okRec.Code != http.StatusGone {
+		t.Fatalf("expected 410 Gone for disabled meter photo upload, got %d: %s", okRec.Code, okRec.Body.String())
 	}
 
-	// 2. Spoofed PDF/SVG with .jpg extension -> 400 Bad Request
-	pdfBytes := []byte("%PDF-1.7 fake payload")
-	bBad, ctBad := buildIncidentMultipartRequest(t, nil, "photo", "meter.jpg", pdfBytes)
-	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/tabwater/readings/photo", bBad)
-	badReq.Header.Set("Authorization", "Bearer valid-reader-token")
-	badReq.Header.Set("Content-Type", ctBad)
-	badRec := httptest.NewRecorder()
-	srv.ServeHTTP(badRec, badReq)
-	if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "invalid file type") {
-		t.Fatalf("expected 400 invalid file type, got %d: %s", badRec.Code, badRec.Body.String())
-	}
-
-	// 3. Resident role -> 403 Forbidden
+	// 2. Resident role still rejected by RBAC -> 403 Forbidden
 	bRole, ctRole := buildIncidentMultipartRequest(t, nil, "photo", "meter.png", pngBytes)
 	roleReq := httptest.NewRequest(http.MethodPost, "/api/v1/tabwater/readings/photo", bRole)
 	roleReq.Header.Set("Authorization", "Bearer valid-user-token")
@@ -2259,17 +2233,6 @@ func TestUploadMeterReadingPhoto(t *testing.T) {
 	srv.ServeHTTP(roleRec, roleReq)
 	if roleRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden for resident role, got %d: %s", roleRec.Code, roleRec.Body.String())
-	}
-
-	// 4. Missing photo field -> 400 Bad Request
-	bEmpty, ctEmpty := buildIncidentMultipartRequest(t, map[string]string{"note": "missing"}, "", "", nil)
-	emptyReq := httptest.NewRequest(http.MethodPost, "/api/v1/tabwater/readings/photo", bEmpty)
-	emptyReq.Header.Set("Authorization", "Bearer valid-reader-token")
-	emptyReq.Header.Set("Content-Type", ctEmpty)
-	emptyRec := httptest.NewRecorder()
-	srv.ServeHTTP(emptyRec, emptyReq)
-	if emptyRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 Bad Request when photo is missing, got %d: %s", emptyRec.Code, emptyRec.Body.String())
 	}
 }
 

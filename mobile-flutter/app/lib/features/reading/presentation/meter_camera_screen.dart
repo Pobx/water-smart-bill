@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:app/features/reading/data/meter_photo_processor.dart';
 import 'package:app/features/reading/data/mlkit_ocr_service.dart';
@@ -10,17 +11,57 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-/// Output returned by [MeterCameraScreen] after capturing a meter photo and
-/// running on-device assisted OCR.
+/// Output returned by [MeterCameraScreen] after running ephemeral on-device OCR.
+/// Photos are unconditionally deleted immediately after OCR (never stored).
 @immutable
 class MeterCameraCaptureResult {
   const MeterCameraCaptureResult({
-    required this.photoLocalPath,
     this.ocrResult,
   });
 
-  final String photoLocalPath;
   final OcrParseResult? ocrResult;
+}
+
+/// Processes [rawPhotoPath] into a temporary JPEG, runs [ocrService], and
+/// unconditionally deletes both the raw capture and processed temp file in
+/// `finally` regardless of whether OCR succeeded or failed.
+Future<OcrParseResult?> runEphemeralOcrAndDelete({
+  required String rawPhotoPath,
+  required String tempProcessedPath,
+  required double lastMeter,
+  required MeterOcrService ocrService,
+}) async {
+  try {
+    final processedFile = await MeterPhotoProcessor.processFileToJpeg(
+      rawPhotoPath,
+      tempProcessedPath,
+    );
+    try {
+      return await ocrService.recognizeFromFile(
+        processedFile.path,
+        lastMeter: lastMeter,
+      );
+    } catch (_) {
+      return null;
+    }
+  } finally {
+    await _safeDeleteFile(tempProcessedPath);
+    if (rawPhotoPath != tempProcessedPath) {
+      await _safeDeleteFile(rawPhotoPath);
+    }
+  }
+}
+
+Future<void> _safeDeleteFile(String path) async {
+  if (path.trim().isEmpty) return;
+  try {
+    final f = File(path);
+    if (await f.exists()) {
+      await f.delete();
+    }
+  } catch (_) {
+    // Best-effort cleanup; never crash UI if OS already evicted temp file.
+  }
 }
 
 /// Signature for loading available hardware cameras (injectable for tests).
@@ -137,39 +178,25 @@ class _MeterCameraScreenState extends ConsumerState<MeterCameraScreen> {
 
     try {
       final rawPicture = await controller.takePicture();
-      final docsDir = await getApplicationDocumentsDirectory();
+      final tempDir = await getTemporaryDirectory();
       final timestamp = DateTime.now().toUtc().millisecondsSinceEpoch;
-      final destPath = p.join(
-        docsDir.path,
-        'meter_photos',
-        'meter_$timestamp.jpg',
+      final tempDestPath = p.join(
+        tempDir.path,
+        'ephemeral_ocr_$timestamp.jpg',
       );
 
-      final processedFile = await MeterPhotoProcessor.processFileToJpeg(
-        rawPicture.path,
-        destPath,
+      final MeterOcrService service =
+          widget.ocrService ?? ref.read(meterOcrServiceProvider);
+      final ocrResult = await runEphemeralOcrAndDelete(
+        rawPhotoPath: rawPicture.path,
+        tempProcessedPath: tempDestPath,
+        lastMeter: widget.lastMeter,
+        ocrService: service,
       );
-
-      OcrParseResult? ocrResult;
-      try {
-        final MeterOcrService service =
-            widget.ocrService ?? ref.read(meterOcrServiceProvider);
-        ocrResult = await service.recognizeFromFile(
-          processedFile.path,
-          lastMeter: widget.lastMeter,
-        );
-      } catch (_) {
-        // OCR is best-effort assisted input; keep the captured photo even if
-        // ML Kit fails to extract digits.
-        ocrResult = null;
-      }
 
       if (!mounted) return;
       Navigator.of(context).pop(
-        MeterCameraCaptureResult(
-          photoLocalPath: processedFile.path,
-          ocrResult: ocrResult,
-        ),
+        MeterCameraCaptureResult(ocrResult: ocrResult),
       );
     } catch (e) {
       if (!mounted) return;

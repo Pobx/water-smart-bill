@@ -336,74 +336,72 @@ export function useFieldReader({
     const canvas = canvasRef.current
     const prev = activeMeter?.last_meter_recording ?? 0
     let imageData: ImageData | null = null
-    let dataUrl = ''
 
-    if (canvas) {
-      const width = video && video.videoWidth > 0 ? video.videoWidth : 640
-      const height = video && video.videoHeight > 0 ? video.videoHeight : 360
-      canvas.width = width
-      canvas.height = height
-      const ctx = canvas.getContext('2d')
-      if (ctx) {
-        if (video) {
-          ctx.drawImage(video, 0, 0, width, height)
-        }
-        try {
-          imageData = ctx.getImageData(0, 0, width, height)
-        } catch {
-          imageData = null
+    try {
+      if (canvas) {
+        const width = video && video.videoWidth > 0 ? video.videoWidth : 640
+        const height = video && video.videoHeight > 0 ? video.videoHeight : 360
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          if (video) {
+            ctx.drawImage(video, 0, 0, width, height)
+          }
+          try {
+            imageData = ctx.getImageData(0, 0, width, height)
+          } catch {
+            imageData = null
+          }
         }
       }
-      try {
-        dataUrl = canvas.toDataURL('image/jpeg', 0.85)
-      } catch {
-        dataUrl = ''
+
+      const res = analyzeMeterCanvasImage(imageData, ocrHintInput, prev)
+      setCurrentReadingStr(String(res.reading))
+      setOcrConfidence(res.confidence)
+      setOcrStatusMsg(
+        res.warning
+          ? `⚠️ OCR จากกล้องอ่านได้ ${res.digits} (${res.warning}) • ลบรูปออกทันทีแล้ว`
+          : `✅ ถ่ายภาพและอ่านเลข OCR สำเร็จ: ${res.digits} (ความมั่นใจ ${res.confidence}%) • ลบรูปออกทันทีแล้ว`,
+      )
+      setCameraError(null)
+    } finally {
+      // Ephemeral OCR-only: immediately discard canvas frame & never keep photo in memory/state.
+      if (canvas) {
+        const ctx = canvas.getContext('2d')
+        ctx?.clearRect?.(0, 0, canvas.width, canvas.height)
+        canvas.width = 0
+        canvas.height = 0
       }
+      setCapturedPhotoUrl(null)
+      handleCloseCamera()
     }
-
-    if (dataUrl) {
-      setCapturedPhotoUrl(dataUrl)
-    }
-
-    const res = analyzeMeterCanvasImage(imageData, ocrHintInput, prev)
-    setCurrentReadingStr(String(res.reading))
-    setOcrConfidence(res.confidence)
-    setOcrStatusMsg(
-      res.warning
-        ? `⚠️ OCR จากกล้องอ่านได้ ${res.digits} (${res.warning})`
-        : `✅ ถ่ายภาพและอ่านเลข OCR สำเร็จ: ${res.digits} (ความมั่นใจ ${res.confidence}%)`,
-    )
-    setCameraError(null)
-    handleCloseCamera()
   }
 
   function handleUploadMeterPhoto(file: File) {
     setCameraError(null)
     const validation = validateMeterImageFile(file)
     if (!validation.valid) {
+      setCapturedPhotoUrl(null)
       setCameraError(validation.error ?? 'ไฟล์ภาพไม่ถูกต้อง')
       return
     }
 
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = String(reader.result || '')
-      if (result) {
-        setCapturedPhotoUrl(result)
-      }
+    try {
+      const prev = activeMeter?.last_meter_recording ?? 0
+      const hintSource = /\d+/.test(file.name) ? file.name : ocrHintInput
+      const res = extractMeterReadingFromHint(hintSource, prev)
+      setCurrentReadingStr(String(res.reading))
+      setOcrConfidence(res.confidence)
+      setOcrStatusMsg(
+        res.warning
+          ? `⚠️ OCR จากรูปภาพอ่านได้ ${res.digits} (${res.warning}) • ลบรูปออกทันทีแล้ว`
+          : `✅ AI OCR อ่านเลขจากรูปภาพสำเร็จ: ${res.digits} (ความมั่นใจ ${res.confidence}%) • ลบรูปออกทันทีแล้ว`,
+      )
+    } finally {
+      // Ephemeral OCR-only: never store or preview uploaded meter photo after OCR.
+      setCapturedPhotoUrl(null)
     }
-    reader.readAsDataURL(file)
-
-    const prev = activeMeter?.last_meter_recording ?? 0
-    const hintSource = /\d+/.test(file.name) ? file.name : ocrHintInput
-    const res = extractMeterReadingFromHint(hintSource, prev)
-    setCurrentReadingStr(String(res.reading))
-    setOcrConfidence(res.confidence)
-    setOcrStatusMsg(
-      res.warning
-        ? `⚠️ OCR จากรูปภาพอ่านได้ ${res.digits} (${res.warning})`
-        : `✅ AI OCR อ่านเลขจากรูปภาพสำเร็จ: ${res.digits} (ความมั่นใจ ${res.confidence}%)`,
-    )
   }
 
   function handleClearCapturedPhoto() {
@@ -448,7 +446,7 @@ export function useFieldReader({
         reserve_meter: liveBreakdown.reserve_fee,
         vat: liveBreakdown.vat_amount,
         totalpaid: liveBreakdown.total_payable,
-        reading_photo_url: capturedPhotoUrl ?? editingInvoice.reading_photo_url,
+        reading_photo_url: '',
         ocr_text: String(currentReadingNum).padStart(5, '0'),
         ocr_confidence: ocrConfidence,
       })
@@ -464,7 +462,7 @@ export function useFieldReader({
         reserve_meter: liveBreakdown.reserve_fee,
         vat: liveBreakdown.vat_amount,
         totalpaid: liveBreakdown.total_payable,
-        reading_photo_url: capturedPhotoUrl ?? editingInvoice.reading_photo_url,
+        reading_photo_url: '',
         ocr_text: String(currentReadingNum).padStart(5, '0'),
         ocr_confidence: ocrConfidence,
         recorded_at: nowStr,
@@ -519,7 +517,7 @@ export function useFieldReader({
       reserve_meter: liveBreakdown.reserve_fee,
       vat: liveBreakdown.vat_amount,
       totalpaid: liveBreakdown.total_payable,
-      reading_photo_url: capturedPhotoUrl ?? '',
+      reading_photo_url: '',
       ocr_text: String(currentReadingNum).padStart(5, '0'),
       ocr_confidence: ocrConfidence,
     })
@@ -543,7 +541,7 @@ export function useFieldReader({
       reserve_meter: liveBreakdown.reserve_fee,
       vat: liveBreakdown.vat_amount,
       totalpaid: liveBreakdown.total_payable,
-      reading_photo_url: capturedPhotoUrl ?? '',
+      reading_photo_url: '',
       ocr_text: queued.ocr_text,
       ocr_confidence: ocrConfidence,
       status: 'invoice',
