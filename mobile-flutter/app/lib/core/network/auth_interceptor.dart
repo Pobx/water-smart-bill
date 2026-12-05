@@ -10,15 +10,23 @@ class AuthInterceptor extends QueuedInterceptor {
     required Dio dio,
     required Future<String?> Function() getAccessToken,
     required Future<AuthSession?> Function() refreshSession,
+    Future<String?> Function()? getDeviceId,
+    Future<void> Function(String reason)? onSessionRevoked,
   })  : _dio = dio,
         _getAccessToken = getAccessToken,
-        _refreshSession = refreshSession;
+        _refreshSession = refreshSession,
+        _getDeviceId = getDeviceId,
+        _onSessionRevoked = onSessionRevoked;
 
   static const String _retriedExtraKey = '_auth_interceptor_retried';
+  static const String sessionRevokedOtherDeviceCode =
+      'SESSION_REVOKED_OTHER_DEVICE';
 
   final Dio _dio;
   final Future<String?> Function() _getAccessToken;
   final Future<AuthSession?> Function() _refreshSession;
+  final Future<String?> Function()? _getDeviceId;
+  final Future<void> Function(String reason)? _onSessionRevoked;
 
   @override
   Future<void> onRequest(
@@ -32,6 +40,12 @@ class AuthInterceptor extends QueuedInterceptor {
         options.headers['Authorization'] = 'Bearer $token';
       }
     }
+    if (options.headers['X-Device-Id'] == null && _getDeviceId != null) {
+      final deviceId = await _getDeviceId();
+      if (deviceId != null && deviceId.isNotEmpty) {
+        options.headers['X-Device-Id'] = deviceId;
+      }
+    }
     handler.next(options);
   }
 
@@ -42,6 +56,17 @@ class AuthInterceptor extends QueuedInterceptor {
   ) async {
     final statusCode = err.response?.statusCode;
     final alreadyRetried = err.requestOptions.extra[_retriedExtraKey] == true;
+
+    // Single-device revocation: never refresh — immediately force auto-logout.
+    if (statusCode == 401 && _isRevokedByOtherDevice(err.response?.data)) {
+      final data = err.response?.data;
+      final message = (data is Map && data['message'] is String)
+          ? data['message'] as String
+          : 'บัญชีนี้ถูกเข้าสู่ระบบจากอุปกรณ์อื่น ระบบออกจากระบบอัตโนมัติ';
+      await _onSessionRevoked?.call(message);
+      handler.next(err);
+      return;
+    }
 
     if (statusCode != 401 || alreadyRetried) {
       handler.next(err);
@@ -95,5 +120,12 @@ class AuthInterceptor extends QueuedInterceptor {
     } on DioException catch (retryErr) {
       handler.next(retryErr);
     }
+  }
+
+  static bool _isRevokedByOtherDevice(dynamic responseData) {
+    if (responseData is Map) {
+      return responseData['code'] == sessionRevokedOtherDeviceCode;
+    }
+    return false;
   }
 }

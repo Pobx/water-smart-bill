@@ -10,6 +10,7 @@ import (
 	"github.com/pobx/water-smart-bill/backend-go/adapters/blacklist"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/keycloak"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/memory"
+	"github.com/pobx/water-smart-bill/backend-go/adapters/session"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/sqldb"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/web/rest"
 	"github.com/pobx/water-smart-bill/backend-go/application/ports"
@@ -58,6 +59,7 @@ func main() {
 	})
 
 	bl := blacklist.NewStore(redisAddr)
+	sessReg := session.NewStore(redisAddr)
 	svc := services.NewWaterBillService(repo)
 	specBytes, _ := os.ReadFile(openAPIPath)
 
@@ -65,6 +67,7 @@ func main() {
 		AppEnv:          appEnv,
 		Verifier:        verifier,
 		Blacklist:       bl,
+		SessionRegistry: sessReg,
 		WaterService:    svc,
 		UploadDir:       uploadDir,
 		OpenAPISpec:     specBytes,

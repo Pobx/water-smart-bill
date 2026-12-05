@@ -1,3 +1,4 @@
+import 'package:app/core/auth/device_identity.dart';
 import 'package:app/core/config/app_config.dart';
 import 'package:app/core/db/database_provider.dart';
 import 'package:app/core/network/auth_interceptor.dart';
@@ -40,6 +41,11 @@ final apiDioProvider = Provider<Dio>((ref) {
             .read(authControllerProvider.notifier)
             .refreshSessionSingleFlight();
       },
+      getDeviceId: () =>
+          ref.read(deviceIdentityServiceProvider).getOrCreateDeviceId(),
+      onSessionRevoked: (reason) => ref
+          .read(authControllerProvider.notifier)
+          .forceLogout(reason: reason),
     ),
   );
   return dio;

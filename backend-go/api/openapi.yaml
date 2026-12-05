@@ -32,6 +32,36 @@ paths:
       responses:
         '200':
           description: Session revoked successfully
+  /api/v1/auth/sessions/register:
+    post:
+      summary: Register active single-device session (revokes any prior device immediately)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: X-Device-Id
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Active device session registered
+  /api/v1/auth/sessions/verify:
+    get:
+      summary: Verify whether X-Device-Id is still the active device session
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: X-Device-Id
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Device session is active
+        '401':
+          description: SESSION_REVOKED_OTHER_DEVICE — logged in from another device
   /api/v1/me:
     get:
       summary: Current authenticated user profile & claims
