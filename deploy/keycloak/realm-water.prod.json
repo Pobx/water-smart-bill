@@ -1,0 +1,115 @@
+{
+  "realm": "water-smart-bill",
+  "enabled": true,
+  "displayName": "Water Smart Bill — ระบบประปา อบต.",
+  "loginTheme": "water-smart-bill",
+  "sslRequired": "external",
+  "roles": {
+    "realm": [
+      { "name": "super_admin" },
+      { "name": "admin" },
+      { "name": "tabwater_staff" },
+      { "name": "finance_staff" },
+      { "name": "user" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "water-web",
+      "name": "Water Smart Bill Web & Mobile BFF",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "implicitFlowEnabled": false,
+      "redirectUris": [
+        "https://app.wsbill.tech/*",
+        "https://wsbill.tech/*"
+      ],
+      "webOrigins": [
+        "https://app.wsbill.tech",
+        "https://wsbill.tech"
+      ],
+      "defaultClientScopes": ["openid", "profile", "email", "roles"],
+      "optionalClientScopes": ["offline_access"],
+      "protocolMappers": [
+        {
+          "name": "water-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "water-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "org-id-attribute",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "org_id",
+            "claim.name": "org_id",
+            "jsonType.label": "long",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "water-mobile",
+      "name": "Water Smart Bill Mobile (Flutter Field Reader)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "redirectUris": [
+        "th.go.watersmartbill://oauth/callback",
+        "th.go.watersmartbill://oauth/logout"
+      ],
+      "webOrigins": [],
+      "defaultClientScopes": ["openid", "profile", "email", "roles"],
+      "optionalClientScopes": ["offline_access"],
+      "protocolMappers": [
+        {
+          "name": "water-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "water-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "org-id-attribute",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "org_id",
+            "claim.name": "org_id",
+            "jsonType.label": "long",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "water-api",
+      "enabled": true,
+      "bearerOnly": true
+    }
+  ]
+}

@@ -95,8 +95,13 @@ export BUNDLE_GEMFILE="$ROOT/Gemfile"
 if [[ "$ENVIRONMENT" == "prod" ]]; then
   DEFINE_FILE="$APP/env/server.json"
   if [[ ! -f "$DEFINE_FILE" ]]; then
-    echo "[ERR] Missing $DEFINE_FILE (copy from app/env/server.example.json and fill production URLs)." >&2
-    exit 1
+    PROD_API="${PROD_API_URL:-https://api.wsbill.tech}"
+    PROD_KC="${PROD_KEYCLOAK_ISSUER:-https://auth.wsbill.tech/realms/water-smart-bill}"
+    DEFINE_FILE="$(mktemp -t water-prod-define.XXXXXX).json"
+    trap 'rm -f "$DEFINE_FILE"' EXIT
+    jq -n --arg api "$PROD_API" --arg kc "$PROD_KC" \
+      '{API_BASE_URL: $api, KEYCLOAK_ISSUER: $kc, DEV_DEMO_TOKEN: ""}' > "$DEFINE_FILE"
+    echo "[INFO] Generated prod dart-define (API=$PROD_API, KC=$PROD_KC)"
   fi
   if ! jq -e '(.API_BASE_URL // "") | startswith("https://")' "$DEFINE_FILE" >/dev/null; then
     echo "[ERR] Production build requires API_BASE_URL starting with https://" >&2

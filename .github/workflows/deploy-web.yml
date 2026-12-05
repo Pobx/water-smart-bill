@@ -1,0 +1,63 @@
+name: Deploy Web to Firebase Hosting
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "frontend-react/**"
+      - ".github/workflows/deploy-web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment: prod
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend-react
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend-react/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Generate production runtime config.js
+        env:
+          API_BASE_URL: ${{ vars.PROD_API_URL || 'https://api.wsbill.tech' }}
+          KEYCLOAK_AUTHORITY: ${{ vars.PROD_KEYCLOAK_ISSUER || 'https://auth.wsbill.tech/realms/water-smart-bill' }}
+          KEYCLOAK_CLIENT_ID: water-web
+        run: |
+          cat > dist/config.js <<EOF
+          window.__APP_CONFIG__ = {
+            API_BASE_URL: "${API_BASE_URL}",
+            KEYCLOAK_AUTHORITY: "${KEYCLOAK_AUTHORITY}",
+            KEYCLOAK_CLIENT_ID: "${KEYCLOAK_CLIENT_ID}"
+          };
+          EOF
+
+      - name: Deploy to Firebase Hosting (app.wsbill.tech)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: ${{ vars.FIREBASE_PROJECT_ID || 'water-smart-bill' }}
+          channelId: live
+          entryPoint: ./frontend-react
