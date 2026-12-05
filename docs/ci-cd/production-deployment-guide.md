@@ -60,8 +60,8 @@
 | `VPS_SSH_KEY` | `deploy-backend.yml` | เนื้อหา Private SSH Key (`~/.ssh/github_deploy`) |
 | `FIREBASE_SERVICE_ACCOUNT` | `deploy-web.yml` | JSON ของ Firebase Service Account ที่มีสิทธิ์ Hosting Admin |
 | `FIREBASE_ANDROID_APP_ID_PROD` | `mobile-release.yml` | Android App ID จาก Firebase Console |
-| `FIREBASE_SA_JSON_BASE64` | `mobile-release.yml` | Base64 ของ Service Account JSON (App Distribution Admin) |
-| `ANDROID_KEYSTORE_BASE64` | `mobile-release.yml` | Base64 ของ `upload-keystore.jks` |
+| `FIREBASE_SA_JSON_B64` | `mobile-release.yml` | Base64 ของ Service Account JSON (App Distribution Admin) |
+| `ANDROID_KEYSTORE_B64` | `mobile-release.yml` | Base64 ของ `upload-keystore.jks` |
 | `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_PASSWORD` / `ANDROID_KEY_ALIAS` | `mobile-release.yml` | รหัสผ่านและ alias ของ Android release keystore |
 
 ---
