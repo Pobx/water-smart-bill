@@ -238,6 +238,7 @@ class AppDatabase extends _$AppDatabase {
     OfflineBundlePayload bundle,
     List<MeterRouteDto> routes, {
     DateTime? syncedAt,
+    String? etag,
   }) async {
     await transaction(() async {
       // 1. Upsert organization profile
@@ -352,7 +353,7 @@ class AppDatabase extends _$AppDatabase {
         );
       }
 
-      // 6. Record last_bundle_at timestamp
+      // 6. Record last_bundle_at timestamp and optional ETag
       final timestamp = (syncedAt ?? DateTime.now().toUtc()).toIso8601String();
       await into(syncStates).insertOnConflictUpdate(
         SyncStatesCompanion.insert(
@@ -360,7 +361,34 @@ class AppDatabase extends _$AppDatabase {
           value: timestamp,
         ),
       );
+      if (etag != null && etag.trim().isNotEmpty) {
+        await into(syncStates).insertOnConflictUpdate(
+          SyncStatesCompanion.insert(
+            key: SyncStateKeys.bundleEtag,
+            value: etag.trim(),
+          ),
+        );
+      }
     });
+  }
+
+  /// Returns the last saved `ETag` for `/api/v1/tabwater/offline-bundle`, or `null`.
+  Future<String?> getBundleEtag() async {
+    final row = await (select(syncStates)
+          ..where((s) => s.key.equals(SyncStateKeys.bundleEtag)))
+        .getSingleOrNull();
+    final value = row?.value.trim();
+    return (value == null || value.isEmpty) ? null : value;
+  }
+
+  /// Updates `last_bundle_at` without rewriting tables (used on HTTP 304 Not Modified).
+  Future<void> touchLastBundleAt(DateTime syncedAt) async {
+    await into(syncStates).insertOnConflictUpdate(
+      SyncStatesCompanion.insert(
+        key: SyncStateKeys.lastBundleAt,
+        value: syncedAt.toUtc().toIso8601String(),
+      ),
+    );
   }
 
   /// Returns `max(meter.lastMeterRecording, max currentMeter of unsynced local readings)`.

@@ -43,7 +43,10 @@ class _SyncQueueScreenState extends ConsumerState<SyncQueueScreen> {
       SyncQueueFilter.diff => diffItems,
     };
 
-    return Scaffold(
+    return AppLoadingOverlay(
+      isLoading: syncState.isSyncing,
+      message: 'กำลังซิงก์ข้อมูลกับเซิร์ฟเวอร์...',
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('คิวซิงค์ข้อมูล'),
       ),
@@ -140,14 +143,10 @@ class _SyncQueueScreenState extends ConsumerState<SyncQueueScreen> {
           const SizedBox(height: AppSpacing.md),
           Expanded(
             child: readingsAsync.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (err, _) => Center(
-                child: Text(
-                  'ไม่สามารถโหลดรายการคิวซิงค์ได้',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: tokens.destructive,
-                      ),
-                ),
+              loading: () => const AppListSkeleton(itemCount: 4),
+              error: (err, _) => AppErrorRetryView(
+                message: 'ไม่สามารถโหลดรายการคิวซิงค์ได้',
+                onRetry: () => ref.invalidate(syncQueueReadingsProvider),
               ),
               data: (_) {
                 if (visibleItems.isEmpty) {
@@ -183,6 +182,7 @@ class _SyncQueueScreenState extends ConsumerState<SyncQueueScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

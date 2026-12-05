@@ -167,12 +167,28 @@ paths:
           description: ขึ้นทะเบียนมิเตอร์สำเร็จ
   /api/v1/tabwater/offline-bundle:
     get:
-      summary: ดึงชุดข้อมูลสำหรับโหมด Offline-First (มิเตอร์ + เรทค่าน้ำ + หมู่บ้าน + รอบบิล)
+      summary: ดึงชุดข้อมูลสำหรับโหมด Offline-First (มิเตอร์ + เรทค่าน้ำ + หมู่บ้าน + รอบบิล) พร้อมรองรับ ETag / 304 Not Modified
       security:
         - bearerAuth: []
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: ETag ล่าสุดที่เก็บไว้บน Mobile App เพื่อตรวจสอบว่าข้อมูลเปลี่ยนแปลงหรือไม่
       responses:
         '200':
           description: Offline Bundle
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+        '304':
+          description: ข้อมูลบน Mobile ตรงกับ Server แล้ว (Not Modified)
   /api/v1/tabwater/ocr/meter-read:
     post:
       summary: อ่านเลขมิเตอร์น้ำจากรูปถ่ายด้วย AI / OCR

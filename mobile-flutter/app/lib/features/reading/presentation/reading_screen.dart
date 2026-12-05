@@ -94,7 +94,6 @@ class _ReadingScreenState extends ConsumerState<ReadingScreen> {
     final state = ref.watch(readingFormControllerProvider(widget.meterId));
     final controller =
         ref.read(readingFormControllerProvider(widget.meterId).notifier);
-    final tokens = AppColorTokens.of(context);
 
     final ReadingEditing? editing = switch (state) {
       ReadingEditing e => e,
@@ -109,7 +108,12 @@ class _ReadingScreenState extends ConsumerState<ReadingScreen> {
     final headerPeriod = editing?.context.period ??
         (state is ReadingSaved ? state.context.period : null);
 
-    return Scaffold(
+    return AppLoadingOverlay(
+      isLoading: isSaving,
+      message: state is ReadingSaving && state.enqueuePrint
+          ? 'กำลังบันทึกและเตรียมพิมพ์ใบแจ้งหนี้...'
+          : 'กำลังบันทึกเลขมิเตอร์...',
+      child: Scaffold(
       appBar: AppBar(
         title: Text(
           headerMeter != null
@@ -129,36 +133,12 @@ class _ReadingScreenState extends ConsumerState<ReadingScreen> {
         ],
       ),
       body: switch (state) {
-        ReadingLoading() => const Center(child: CircularProgressIndicator()),
+        ReadingLoading() => const AppFormSkeleton(),
         ReadingFailed(:final message, :final previousEditing)
             when previousEditing == null =>
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.xl),
-              child: AppCard(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.error_outline,
-                      size: 40,
-                      color: tokens.destructive,
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    Text(
-                      message,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyLarge,
-                    ),
-                    const SizedBox(height: AppSpacing.lg),
-                    AppButton(
-                      label: 'ลองใหม่',
-                      onPressed: controller.recoverFromError,
-                    ),
-                  ],
-                ),
-              ),
-            ),
+          AppErrorRetryView(
+            message: message,
+            onRetry: controller.recoverFromError,
           ),
         ReadingSaved saved => _ReadingBody(
             contextData: saved.context,
@@ -201,6 +181,7 @@ class _ReadingScreenState extends ConsumerState<ReadingScreen> {
               onSaveOnly: () => controller.save(enqueuePrint: false),
               onSaveAndPrint: () => controller.save(enqueuePrint: true),
             ),
+      ),
     );
   }
 }

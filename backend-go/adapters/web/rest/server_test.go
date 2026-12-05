@@ -189,13 +189,32 @@ func TestHTTPServerWaterBillEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 OK from OCR endpoint, got %d: %s", recOCR.Code, recOCR.Body.String())
 	}
 
-	// Offline Bundle
+	// Offline Bundle + ETag / 304 Not Modified
 	reqBundle := httptest.NewRequest(http.MethodGet, "/api/v1/tabwater/offline-bundle", nil)
 	reqBundle.Header.Set("Authorization", "Bearer valid-admin-token")
 	recBundle := httptest.NewRecorder()
 	srv.ServeHTTP(recBundle, reqBundle)
 	if recBundle.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from offline-bundle, got %d", recBundle.Code)
+	}
+	bundleETag := recBundle.Header().Get("ETag")
+	if bundleETag == "" {
+		t.Fatalf("expected non-empty ETag header from offline-bundle")
+	}
+	if cc := recBundle.Header().Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("expected Cache-Control 'private, no-cache', got %q", cc)
+	}
+
+	reqBundle304 := httptest.NewRequest(http.MethodGet, "/api/v1/tabwater/offline-bundle", nil)
+	reqBundle304.Header.Set("Authorization", "Bearer valid-admin-token")
+	reqBundle304.Header.Set("If-None-Match", bundleETag)
+	recBundle304 := httptest.NewRecorder()
+	srv.ServeHTTP(recBundle304, reqBundle304)
+	if recBundle304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified when If-None-Match matches ETag, got %d", recBundle304.Code)
+	}
+	if recBundle304.Body.Len() != 0 {
+		t.Fatalf("expected empty body on 304 Not Modified, got %d bytes", recBundle304.Body.Len())
 	}
 
 	// LINE LIFF Portal

@@ -9,17 +9,21 @@ class BootstrapResult {
     required this.routeCount,
     required this.periodCount,
     required this.syncedAt,
+    this.notModified = false,
   });
 
   final int meterCount;
   final int routeCount;
   final int periodCount;
   final DateTime syncedAt;
+
+  /// `true` when the server returned `304 Not Modified` for the cached ETag.
+  final bool notModified;
 }
 
-/// Fetches `/api/v1/tabwater/offline-bundle` and `/api/v1/tabwater/meter-routes`
-/// and atomically ingests them into [AppDatabase] without overwriting unsynced
-/// local readings.
+/// Fetches `/api/v1/tabwater/offline-bundle` (with ETag / `If-None-Match`
+/// conditional validation) and `/api/v1/tabwater/meter-routes`, then atomically
+/// ingests them into [AppDatabase] without overwriting unsynced local readings.
 class BootstrapRepository {
   BootstrapRepository({
     required Dio dio,
@@ -43,15 +47,40 @@ class BootstrapRepository {
       'zone_id': ?zoneId,
     };
 
-    final bundleResponse = await _dio.get<Map<String, dynamic>>(
+    // Only send If-None-Match for unfiltered full-org bundle pulls so zone-scoped
+    // requests do not collide with the org-wide ETag.
+    final cachedEtag = zoneId == null ? await _database.getBundleEtag() : null;
+    final headers = <String, dynamic>{
+      if (cachedEtag != null && cachedEtag.isNotEmpty)
+        'If-None-Match': cachedEtag,
+    };
+
+    final bundleResponse = await _dio.get<dynamic>(
       offlineBundlePath,
       queryParameters: queryParams.isEmpty ? null : queryParams,
-    );
-    final routesResponse = await _dio.get<Map<String, dynamic>>(
-      meterRoutesPath,
+      options: Options(
+        headers: headers.isEmpty ? null : headers,
+        validateStatus: (status) =>
+            status != null && ((status >= 200 && status < 300) || status == 304),
+      ),
     );
 
-    final bundleJson = bundleResponse.data;
+    final syncedAt = _clock().toUtc();
+
+    if (bundleResponse.statusCode == 304) {
+      await _database.touchLastBundleAt(syncedAt);
+      return BootstrapResult(
+        meterCount: 0,
+        routeCount: 0,
+        periodCount: 0,
+        syncedAt: syncedAt,
+        notModified: true,
+      );
+    }
+
+    final rawData = bundleResponse.data;
+    final bundleJson =
+        rawData is Map<String, dynamic> ? rawData : null;
     if (bundleJson == null) {
       throw DioException(
         requestOptions: bundleResponse.requestOptions,
@@ -60,13 +89,24 @@ class BootstrapRepository {
       );
     }
 
+    final routesResponse = await _dio.get<Map<String, dynamic>>(
+      meterRoutesPath,
+    );
+
     final bundle = OfflineBundlePayload.fromJson(bundleJson);
     final routes = parseMeterRoutesResponse(
       routesResponse.data ?? const <String, dynamic>{},
     );
+    final responseEtag = zoneId == null
+        ? bundleResponse.headers.value('etag')
+        : null;
 
-    final syncedAt = _clock().toUtc();
-    await _database.upsertBundle(bundle, routes, syncedAt: syncedAt);
+    await _database.upsertBundle(
+      bundle,
+      routes,
+      syncedAt: syncedAt,
+      etag: responseEtag,
+    );
 
     return BootstrapResult(
       meterCount: bundle.meters.length,
