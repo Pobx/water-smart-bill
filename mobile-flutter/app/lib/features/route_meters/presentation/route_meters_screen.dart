@@ -6,6 +6,10 @@ import 'package:app/shared/ui/shared_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+/// Controls whether [RouteMetersScreen] automatically fetches/revalidates the
+/// offline bundle on first mount. Enabled in production; overridable in tests.
+final autoFetchRouteMetersOnStartProvider = Provider<bool>((ref) => true);
+
 /// Outdoor-friendly shadcn-inspired route meters screen backed strictly by
 /// Drift reactive streams.
 class RouteMetersScreen extends ConsumerStatefulWidget {
@@ -22,6 +26,7 @@ class RouteMetersScreen extends ConsumerStatefulWidget {
 
 class _RouteMetersScreenState extends ConsumerState<RouteMetersScreen> {
   late final TextEditingController _searchController;
+  bool _didTriggerInitialFetch = false;
 
   @override
   void initState() {
@@ -37,19 +42,36 @@ class _RouteMetersScreenState extends ConsumerState<RouteMetersScreen> {
     super.dispose();
   }
 
+  void _maybeTriggerInitialFetch(RouteMetersViewModel vm) {
+    if (_didTriggerInitialFetch || vm.isLoading) return;
+    if (!ref.read(autoFetchRouteMetersOnStartProvider)) return;
+    _didTriggerInitialFetch = true;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final notifier = ref.read(bootstrapControllerProvider.notifier);
+      if (vm.totalCount == 0) {
+        // First launch (empty local DB): fetch visibly with Skeleton Loading
+        // and fall back to centered Retry on failure.
+        notifier.refreshBundle();
+      } else {
+        // Subsequent launch (cached DB exists): render immediately and silently
+        // revalidate via ETag / If-None-Match in the background.
+        notifier.silentRefresh();
+      }
+    });
+  }
+
   Future<void> _handleBootstrapRefresh() async {
     final result =
         await ref.read(bootstrapControllerProvider.notifier).refreshBundle();
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     if (result != null) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'โหลดข้อมูลสำเร็จ: ${result.meterCount} มิเตอร์, ${result.routeCount} สายจด',
-          ),
-        ),
-      );
+      final text = result.notModified
+          ? 'ข้อมูลเป็นปัจจุบันแล้ว (ตรงกับเซิร์ฟเวอร์)'
+          : 'โหลดข้อมูลสำเร็จ: ${result.meterCount} มิเตอร์, ${result.routeCount} สายจด';
+      messenger.showSnackBar(SnackBar(content: Text(text)));
     } else {
       final state = ref.read(bootstrapControllerProvider);
       final msg = state is BootstrapError
@@ -63,14 +85,23 @@ class _RouteMetersScreenState extends ConsumerState<RouteMetersScreen> {
   Widget build(BuildContext context) {
     final tokens = AppColorTokens.of(context);
     final vm = ref.watch(routeMetersViewModelProvider);
-    final isBootstrapping =
-        ref.watch(bootstrapControllerProvider) is BootstrapLoading;
+    _maybeTriggerInitialFetch(vm);
+    final bootstrapState = ref.watch(bootstrapControllerProvider);
+    final isBootstrapping = bootstrapState is BootstrapLoading;
+    final showInitialSkeleton =
+        vm.isLoading || (isBootstrapping && vm.totalCount == 0);
+    final showInitialError =
+        bootstrapState is BootstrapError && vm.totalCount == 0;
+    final showRefreshOverlay = isBootstrapping && vm.totalCount > 0;
 
     final activeItems = vm.activeTab == RouteMetersTab.pending
         ? vm.pendingItems
         : vm.recordedItems;
 
-    return Scaffold(
+    return AppLoadingOverlay(
+      isLoading: showRefreshOverlay,
+      message: 'กำลังอัปเดตข้อมูลสายจด...',
+      child: Scaffold(
       backgroundColor: tokens.background,
       appBar: AppBar(
         title: const Text('สายจดมิเตอร์'),
@@ -129,33 +160,42 @@ class _RouteMetersScreenState extends ConsumerState<RouteMetersScreen> {
                 ref.read(routeMetersTabProvider.notifier).selectTab(tab),
           ),
           Expanded(
-            child: vm.isLoading
-                ? const Center(child: CircularProgressIndicator())
-                : activeItems.isEmpty
-                    ? _EmptyMetersState(
-                        vm: vm,
+            child: showInitialSkeleton
+                ? const AppListSkeleton()
+                : showInitialError
+                    ? AppErrorRetryView(
+                        message: bootstrapState.message,
+                        onRetry: _handleBootstrapRefresh,
                       )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(
-                          AppSpacing.lg,
-                          AppSpacing.sm,
-                          AppSpacing.lg,
-                          88,
-                        ),
-                        itemCount: activeItems.length,
-                        separatorBuilder: (_, _) =>
-                            const SizedBox(height: AppSpacing.md),
-                        itemBuilder: (context, index) {
-                          final item = activeItems[index];
-                          return _MeterItemCard(
-                            item: item,
-                            onTap: () =>
-                                widget.onSelectMeter?.call(item.meterId),
-                          );
-                        },
-                      ),
+                    : activeItems.isEmpty
+                        ? _EmptyMetersState(
+                            vm: vm,
+                            onRefresh: vm.totalCount == 0
+                                ? _handleBootstrapRefresh
+                                : null,
+                          )
+                        : ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(
+                              AppSpacing.lg,
+                              AppSpacing.sm,
+                              AppSpacing.lg,
+                              88,
+                            ),
+                            itemCount: activeItems.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: AppSpacing.md),
+                            itemBuilder: (context, index) {
+                              final item = activeItems[index];
+                              return _MeterItemCard(
+                                item: item,
+                                onTap: () =>
+                                    widget.onSelectMeter?.call(item.meterId),
+                              );
+                            },
+                          ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -613,9 +653,10 @@ class _MeterStatusBadge extends StatelessWidget {
 }
 
 class _EmptyMetersState extends StatelessWidget {
-  const _EmptyMetersState({required this.vm});
+  const _EmptyMetersState({required this.vm, this.onRefresh});
 
   final RouteMetersViewModel vm;
+  final VoidCallback? onRefresh;
 
   @override
   Widget build(BuildContext context) {
@@ -670,6 +711,15 @@ class _EmptyMetersState extends StatelessWidget {
                     color: tokens.mutedForeground,
                   ),
             ),
+            if (onRefresh != null) ...[
+              const SizedBox(height: AppSpacing.lg),
+              AppButton(
+                key: const Key('empty_download_button'),
+                label: 'โหลดข้อมูลจากเซิร์ฟเวอร์',
+                icon: Icons.cloud_download_outlined,
+                onPressed: onRefresh,
+              ),
+            ],
           ],
         ),
       ),

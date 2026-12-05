@@ -2,6 +2,8 @@ package handler
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -427,7 +429,38 @@ func (h *WaterBillRestHandler) GetOfflineBundle(c echo.Context) error {
 	if err != nil {
 		return MapDomainError(c, err)
 	}
-	return c.JSON(http.StatusOK, bundle)
+	payload, err := json.Marshal(bundle)
+	if err != nil {
+		return MapDomainError(c, err)
+	}
+	sum := sha256.Sum256(payload)
+	etag := fmt.Sprintf("\"%x\"", sum)
+	c.Response().Header().Set("ETag", etag)
+	c.Response().Header().Set("Cache-Control", "private, no-cache")
+
+	if etagMatches(c.Request().Header.Get("If-None-Match"), etag) {
+		return c.NoContent(http.StatusNotModified)
+	}
+	return c.Blob(http.StatusOK, echo.MIMEApplicationJSONCharsetUTF8, payload)
+}
+
+func etagMatches(ifNoneMatch, currentETag string) bool {
+	if strings.TrimSpace(ifNoneMatch) == "" {
+		return false
+	}
+	normalize := func(v string) string {
+		v = strings.TrimSpace(v)
+		v = strings.TrimPrefix(v, "W/")
+		return strings.TrimSpace(v)
+	}
+	target := normalize(currentETag)
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		candidate := normalize(part)
+		if candidate == "*" || candidate == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *WaterBillRestHandler) ParseMeterOCR(c echo.Context) error {

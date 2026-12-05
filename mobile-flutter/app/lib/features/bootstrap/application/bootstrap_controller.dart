@@ -85,22 +85,46 @@ final bootstrapControllerProvider =
 /// ingestion.
 class BootstrapController extends Notifier<BootstrapState> {
   BootstrapRepository get _repository => ref.read(bootstrapRepositoryProvider);
+  bool _silentInFlight = false;
 
   @override
   BootstrapState build() => const BootstrapIdle();
 
   Future<BootstrapResult?> refreshBundle({int? zoneId}) async {
+    if (state is BootstrapLoading) return null;
     state = const BootstrapLoading();
     try {
       final result = await _repository.fetchAndIngestBundle(zoneId: zoneId);
+      if (!ref.mounted) return null;
       state = BootstrapReady(result);
       return result;
     } on DioException catch (e) {
+      if (!ref.mounted) return null;
       state = BootstrapError(e.message ?? 'ไม่สามารถดาวน์โหลดข้อมูลออฟไลน์ได้');
       return null;
     } catch (e) {
+      if (!ref.mounted) return null;
       state = BootstrapError(e.toString());
       return null;
+    }
+  }
+
+  /// Background stale-while-revalidate refresh when cached local data already
+  /// exists. Never flashes loading skeletons or error screens when offline.
+  Future<BootstrapResult?> silentRefresh({int? zoneId}) async {
+    if (_silentInFlight || state is BootstrapLoading) return null;
+    _silentInFlight = true;
+    try {
+      final result = await _repository.fetchAndIngestBundle(zoneId: zoneId);
+      if (!ref.mounted) return null;
+      state = BootstrapReady(result);
+      return result;
+    } catch (_) {
+      // Offline / transient network errors are ignored silently while cached
+      // meters remain usable in the field.
+      return null;
+    } finally {
+      _silentInFlight = false;
     }
   }
 }

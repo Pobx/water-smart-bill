@@ -23,7 +23,10 @@ class LoginScreen extends ConsumerWidget {
       }
     });
 
-    return Scaffold(
+    return AppLoadingOverlay(
+      isLoading: isLoading,
+      message: 'กำลังเข้าสู่ระบบ...',
+      child: Scaffold(
       backgroundColor: tokens.background,
       body: SafeArea(
         child: Center(
@@ -157,6 +160,7 @@ class LoginScreen extends ConsumerWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }

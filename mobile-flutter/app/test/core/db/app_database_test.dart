@@ -316,12 +316,13 @@ void main() {
       final mockDio = _MockDio();
 
       when(
-        () => mockDio.get<Map<String, dynamic>>(
+        () => mockDio.get<dynamic>(
           '/api/v1/tabwater/offline-bundle',
           queryParameters: any(named: 'queryParameters'),
+          options: any(named: 'options'),
         ),
       ).thenAnswer(
-        (_) async => Response<Map<String, dynamic>>(
+        (_) async => Response<dynamic>(
           requestOptions: RequestOptions(path: '/api/v1/tabwater/offline-bundle'),
           statusCode: 200,
           data: _sampleBundleJson(),
@@ -354,12 +355,13 @@ void main() {
     test('BootstrapController transitions Idle -> Ready and handles DioException -> Error', () async {
       final mockDio = _MockDio();
       when(
-        () => mockDio.get<Map<String, dynamic>>(
+        () => mockDio.get<dynamic>(
           '/api/v1/tabwater/offline-bundle',
           queryParameters: any(named: 'queryParameters'),
+          options: any(named: 'options'),
         ),
       ).thenAnswer(
-        (_) async => Response<Map<String, dynamic>>(
+        (_) async => Response<dynamic>(
           requestOptions: RequestOptions(path: '/api/v1/tabwater/offline-bundle'),
           statusCode: 200,
           data: _sampleBundleJson(),
@@ -395,9 +397,10 @@ void main() {
 
       // Simulate offline DioException
       when(
-        () => mockDio.get<Map<String, dynamic>>(
+        () => mockDio.get<dynamic>(
           '/api/v1/tabwater/offline-bundle',
           queryParameters: any(named: 'queryParameters'),
+          options: any(named: 'options'),
         ),
       ).thenThrow(
         DioException(
