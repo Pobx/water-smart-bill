@@ -30,6 +30,8 @@ mobile-flutter/app/android/app/*.jks
 mobile-flutter/app/android/app/*.keystore
 mobile-flutter/firebase-sa.json
 **/firebase-sa.json
+**/google-services.json
+**/GoogleService-Info.plist
 *.p8
 
 # Video rendering intermediate files
