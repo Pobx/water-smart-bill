@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { RateTier } from '@/features/billing/utils/waterBillCalculator'
+import { NumericInput } from '@/shared/ui'
 
 export interface TierEditorSavePayload {
   vat: number
@@ -191,18 +192,16 @@ export function TierEditor({
           >
             ค่ารักษามาตรวัดน้ำ (บาท/เดือน)
           </label>
-          <input
+          <NumericInput
             id="tier-editor-reserve-fee"
-            type="number"
-            min={0}
-            step="0.01"
             aria-label="ค่ารักษามาตรวัดน้ำ"
+            decimalScale={2}
             disabled={disabled || isSaving}
             className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
             value={draftReserveFee}
-            onChange={(e) => {
+            onValueChange={(raw) => {
               setValidationError(null)
-              setDraftReserveFee(Number(e.target.value))
+              setDraftReserveFee(raw === '' ? 0 : Number(raw))
             }}
           />
         </div>
@@ -213,19 +212,16 @@ export function TierEditor({
           >
             ภาษีมูลค่าเพิ่ม VAT (%)
           </label>
-          <input
+          <NumericInput
             id="tier-editor-vat"
-            type="number"
-            min={0}
-            max={100}
-            step="0.1"
             aria-label="ภาษีมูลค่าเพิ่ม VAT"
+            decimalScale={2}
             disabled={disabled || isSaving}
             className="w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
             value={draftVat}
-            onChange={(e) => {
+            onValueChange={(raw) => {
               setValidationError(null)
-              setDraftVat(Number(e.target.value))
+              setDraftVat(raw === '' ? 0 : Number(raw))
             }}
           />
         </div>
@@ -254,40 +250,34 @@ export function TierEditor({
                     </div>
                   </td>
                   <td className="px-2 py-2">
-                    <input
-                      type="number"
-                      min={0}
-                      step={1}
+                    <NumericInput
+                      allowDecimal={false}
                       aria-label={`หน่วยเริ่มต้น Tier ${rowNum}`}
                       disabled={disabled || isSaving}
                       className="w-20 rounded border border-slate-200 px-2 py-1 font-mono text-sm"
                       value={t.min_units}
-                      onChange={(e) => handleTierFieldChange(idx, 'min_units', e.target.value)}
+                      onValueChange={(raw) => handleTierFieldChange(idx, 'min_units', raw)}
                     />
                   </td>
                   <td className="px-2 py-2">
-                    <input
-                      type="number"
-                      min={0}
-                      step={1}
+                    <NumericInput
+                      allowDecimal={false}
                       placeholder="ขึ้นไป"
                       aria-label={`หน่วยสิ้นสุด Tier ${rowNum}`}
                       disabled={disabled || isSaving}
                       className="w-20 rounded border border-slate-200 px-2 py-1 font-mono text-sm"
                       value={t.max_units === null || t.max_units === undefined ? '' : t.max_units}
-                      onChange={(e) => handleTierFieldChange(idx, 'max_units', e.target.value)}
+                      onValueChange={(raw) => handleTierFieldChange(idx, 'max_units', raw)}
                     />
                   </td>
                   <td className="px-2 py-2">
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
+                    <NumericInput
+                      decimalScale={2}
                       aria-label={`ราคาต่อหน่วย Tier ${rowNum}`}
                       disabled={disabled || isSaving}
                       className="w-24 rounded border border-slate-200 px-2 py-1 font-mono text-sm"
                       value={t.rate_per_unit}
-                      onChange={(e) => handleTierFieldChange(idx, 'rate_per_unit', e.target.value)}
+                      onValueChange={(raw) => handleTierFieldChange(idx, 'rate_per_unit', raw)}
                     />
                   </td>
                   <td className="px-2 py-2 text-right">
