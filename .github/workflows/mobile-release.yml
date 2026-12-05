@@ -103,6 +103,7 @@ jobs:
       - name: Restore signing and service credentials
         env:
           FIREBASE_SA_JSON_B64: ${{ secrets.FIREBASE_SA_JSON_B64 }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           PROD_ENV_JSON_B64: ${{ secrets.PROD_ENV_JSON_B64 }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -111,7 +112,14 @@ jobs:
           ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
         run: |
           umask 077
-          printf '%s' "$FIREBASE_SA_JSON_B64" | base64 -d > firebase-sa.json
+          if printf '%s' "$FIREBASE_SA_JSON_B64" | base64 -d 2>/dev/null | jq -e '.type == "service_account"' >/dev/null 2>&1; then
+            printf '%s' "$FIREBASE_SA_JSON_B64" | base64 -d > firebase-sa.json
+          elif printf '%s' "$FIREBASE_SERVICE_ACCOUNT" | jq -e '.type == "service_account"' >/dev/null 2>&1; then
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > firebase-sa.json
+          else
+            echo "[ERR] Missing valid Firebase Service Account JSON in FIREBASE_SA_JSON_B64 or FIREBASE_SERVICE_ACCOUNT" >&2
+            exit 1
+          fi
 
           if [ "$INPUT_ENV" = "prod" ] && [ -n "$PROD_ENV_JSON_B64" ]; then
             printf '%s' "$PROD_ENV_JSON_B64" | base64 -d > app/env/server.json
