@@ -60,6 +60,7 @@ abstract final class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      fontFamily: AppTypography.bodyFontFamily,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: tokens.background,
       textTheme: textTheme,
