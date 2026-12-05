@@ -71,5 +71,5 @@ else
 
   echo "==> Deploying IMAGE_TAG=$IMAGE_TAG to ${VPS_USER}@${VPS_HOST}..."
   ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
-    "bash '${APP_DIR}/deploy/scripts/deploy-vps.sh' --local --tag '${IMAGE_TAG}'"
+    "git -C '${APP_DIR}' fetch origin main --depth 1 && git -C '${APP_DIR}' checkout origin/main -- deploy/scripts/deploy-vps.sh && bash '${APP_DIR}/deploy/scripts/deploy-vps.sh' --local --tag '${IMAGE_TAG}'"
 fi
