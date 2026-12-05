@@ -48,7 +48,7 @@ run_deploy_on_vps() {
   for i in 1 2 3 4 5 6 7 8 9 10; do
     if curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; then
       echo "==> Health check PASSED ($HEALTH_URL)"
-      docker compose -f deploy/docker-compose.prod.yml ps
+      docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod ps
       return 0
     fi
     sleep 3
