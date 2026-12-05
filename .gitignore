@@ -22,6 +22,7 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+!.env.prod.example
 mobile-flutter/app/env/server.json
 mobile-flutter/app/env/*.local.json
 mobile-flutter/app/android/key.properties

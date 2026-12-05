@@ -1,0 +1,99 @@
+# Production Stack for Water Smart Bill on Hostinger VPS (wsbill.tech)
+# Services: Caddy 2 (Auto-HTTPS), Go Backend (GHCR image), Keycloak 26 (Prod), Redis 7 (Internal)
+# Database: External Supabase PostgreSQL (Session Pooler port 5432, sslmode=require)
+#
+# Usage on VPS:
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod up -d
+
+name: water-smart-bill-prod
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: wsbill-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:-admin@wsbill.tech}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - backend
+      - keycloak
+    networks:
+      - wsbill_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: wsbill-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - wsbill_net
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: wsbill-keycloak
+    restart: unless-stopped
+    command: ["start", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: ${KEYCLOAK_DB_URL:?Set KEYCLOAK_DB_URL in deploy/.env.prod}
+      KC_DB_USERNAME: ${KEYCLOAK_DB_USERNAME:?Set KEYCLOAK_DB_USERNAME in deploy/.env.prod}
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?Set KEYCLOAK_DB_PASSWORD in deploy/.env.prod}
+      KC_DB_SCHEMA: ${KEYCLOAK_DB_SCHEMA:-keycloak}
+      KC_HOSTNAME: https://auth.wsbill.tech
+      KC_HOSTNAME_STRICT: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:?Set KEYCLOAK_ADMIN in deploy/.env.prod}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in deploy/.env.prod}
+      JAVA_OPTS_APPEND: "-Xms512m -Xmx1536m"
+    volumes:
+      - ./keycloak/realm-water.prod.json:/opt/keycloak/data/import/realm-water.json:ro
+      - ./keycloak/themes/water-smart-bill:/opt/keycloak/themes/water-smart-bill:ro
+    networks:
+      - wsbill_net
+
+  backend:
+    image: ${BACKEND_IMAGE:-ghcr.io/pobx/water-smart-bill-backend}:${IMAGE_TAG:-latest}
+    container_name: wsbill-backend
+    restart: unless-stopped
+    environment:
+      HTTP_ADDR: ":8080"
+      APP_ENV: production
+      DATABASE_URL: ${SUPABASE_DATABASE_URL:?Set SUPABASE_DATABASE_URL in deploy/.env.prod}
+      REDIS_ADDR: "redis:6379"
+      KEYCLOAK_ISSUER: https://auth.wsbill.tech/realms/water-smart-bill
+      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/water-smart-bill/protocol/openid-connect/certs
+      KEYCLOAK_TOKEN_URL: http://keycloak:8080/realms/water-smart-bill/protocol/openid-connect/token
+      KEYCLOAK_AUDIENCE: "water-api"
+      KEYCLOAK_CLIENT_ID: "water-web"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://app.wsbill.tech,https://wsbill.tech}
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - wsbill_net
+
+networks:
+  wsbill_net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  redis_data:
