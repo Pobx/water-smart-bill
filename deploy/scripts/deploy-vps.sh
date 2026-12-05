@@ -36,7 +36,7 @@ run_deploy_on_vps() {
 
   echo "==> Syncing deployment configs (deploy/)..."
   git fetch origin main --depth 1
-  git checkout origin/main -- deploy/docker-compose.prod.yml deploy/caddy/Caddyfile deploy/keycloak/
+  git checkout origin/main -- deploy/docker-compose.prod.yml deploy/caddy/Caddyfile deploy/keycloak/ deploy/scripts/
 
   echo "==> Pulling backend image tag: $IMAGE_TAG"
   IMAGE_TAG="$IMAGE_TAG" docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod pull backend
@@ -48,6 +48,7 @@ run_deploy_on_vps() {
   for i in 1 2 3 4 5 6 7 8 9 10; do
     if curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; then
       echo "==> Health check PASSED ($HEALTH_URL)"
+      bash deploy/scripts/reconcile-keycloak-prod.sh
       docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod ps
       return 0
     fi

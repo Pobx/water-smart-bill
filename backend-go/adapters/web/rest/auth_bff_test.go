@@ -2,18 +2,33 @@ package rest_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/pobx/water-smart-bill/backend-go/adapters/blacklist"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/memory"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/web/rest"
+	"github.com/pobx/water-smart-bill/backend-go/application"
 	"github.com/pobx/water-smart-bill/backend-go/application/services"
 )
+
+type staticClaimsVerifier struct {
+	byToken map[string]application.Claims
+}
+
+func (s *staticClaimsVerifier) VerifyAccessToken(_ context.Context, rawToken string) (application.Claims, error) {
+	if cl, ok := s.byToken[rawToken]; ok {
+		return cl, nil
+	}
+	return application.Claims{}, application.ErrUnauthorized
+}
 
 func makeFakeJWT(sub, jti string) string {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
@@ -120,3 +135,119 @@ func TestAuthBFFLoginAndSingleDeviceRevocation(t *testing.T) {
 		t.Fatalf("expected 401 SESSION_REVOKED_OTHER_DEVICE on refresh for revoked device-1, got %d: %s", recRef.Code, recRef.Body.String())
 	}
 }
+
+func TestKeycloakRealmConfigsAllowAdminOrgIDAttributeAndStaffMeterAccess(t *testing.T) {
+	realmFiles := []string{
+		filepath.Join("..", "..", "..", "..", "deploy", "keycloak", "realm-water.prod.json"),
+		filepath.Join("..", "..", "..", "..", "deploy", "keycloak", "realm-water.json"),
+	}
+
+	for _, relPath := range realmFiles {
+		raw, err := os.ReadFile(relPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", relPath, err)
+		}
+		var realm struct {
+			Components map[string][]struct {
+				ProviderID string              `json:"providerId"`
+				Config     map[string][]string `json:"config"`
+			} `json:"components"`
+			Clients []struct {
+				ClientID        string `json:"clientId"`
+				ProtocolMappers []struct {
+					Name   string            `json:"name"`
+					Config map[string]string `json:"config"`
+				} `json:"protocolMappers"`
+			} `json:"clients"`
+		}
+		if err := json.Unmarshal(raw, &realm); err != nil {
+			t.Fatalf("parse %s: %v", relPath, err)
+		}
+
+		providers := realm.Components["org.keycloak.userprofile.UserProfileProvider"]
+		if len(providers) == 0 {
+			t.Fatalf("%s: missing org.keycloak.userprofile.UserProfileProvider component — Keycloak 26 strips unmanaged org_id attributes on Admin REST API user creation!", relPath)
+		}
+		cfgList := providers[0].Config["kc.user.profile.config"]
+		if len(cfgList) == 0 {
+			t.Fatalf("%s: missing kc.user.profile.config", relPath)
+		}
+		var upCfg struct {
+			UnmanagedAttributePolicy string `json:"unmanagedAttributePolicy"`
+		}
+		if err := json.Unmarshal([]byte(cfgList[0]), &upCfg); err != nil {
+			t.Fatalf("%s: invalid kc.user.profile.config JSON: %v", relPath, err)
+		}
+		if upCfg.UnmanagedAttributePolicy != "ADMIN_EDIT" {
+			t.Fatalf("%s: expected unmanagedAttributePolicy=ADMIN_EDIT (prevents Keycloak 26 stripping org_id while blocking end-user self-edit), got %q", relPath, upCfg.UnmanagedAttributePolicy)
+		}
+
+		for _, targetClient := range []string{"water-web", "water-mobile"} {
+			foundOrgMapper := false
+			foundAudMapper := false
+			for _, cl := range realm.Clients {
+				if cl.ClientID != targetClient {
+					continue
+				}
+				for _, pm := range cl.ProtocolMappers {
+					if pm.Config["claim.name"] == "org_id" && pm.Config["access.token.claim"] == "true" {
+						foundOrgMapper = true
+					}
+					if pm.Config["included.client.audience"] == "water-api" && pm.Config["access.token.claim"] == "true" {
+						foundAudMapper = true
+					}
+				}
+			}
+			if !foundOrgMapper || !foundAudMapper {
+				t.Fatalf("%s client %s missing org_id (%v) or water-api audience (%v) mapper", relPath, targetClient, foundOrgMapper, foundAudMapper)
+			}
+		}
+	}
+
+	// Verify somchai_staff (tabwater_staff + org_id=1) gets 200 OK on offline-bundle & meter-routes,
+	// whereas missing org_id returns 403 with clear diagnostic detail.
+	orgOne := int64(1)
+	verifier := &staticClaimsVerifier{
+		byToken: map[string]application.Claims{
+			"tok-somchai-ok": {
+				JTI:      "jti-ok",
+				Subject:  "sub-somchai",
+				Username: "somchai_staff",
+				Roles:    []string{application.RoleTabwaterStaff},
+				OrgID:    &orgOne,
+			},
+			"tok-somchai-no-org": {
+				JTI:      "jti-no-org",
+				Subject:  "sub-somchai",
+				Username: "somchai_staff",
+				Roles:    []string{application.RoleTabwaterStaff},
+				OrgID:    nil,
+			},
+		},
+	}
+	srv := rest.NewServer(rest.ServerConfig{
+		AppEnv:       "production",
+		Verifier:     verifier,
+		Blacklist:    blacklist.NewStore(""),
+		WaterService: services.NewWaterBillService(memory.NewStore()),
+	})
+
+	for _, path := range []string{"/api/v1/tabwater/offline-bundle", "/api/v1/tabwater/meter-routes"} {
+		reqOK := httptest.NewRequest(http.MethodGet, path, nil)
+		reqOK.Header.Set("Authorization", "Bearer tok-somchai-ok")
+		recOK := httptest.NewRecorder()
+		srv.ServeHTTP(recOK, reqOK)
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for somchai_staff on %s, got %d: %s", path, recOK.Code, recOK.Body.String())
+		}
+	}
+
+	reqNoOrg := httptest.NewRequest(http.MethodGet, "/api/v1/tabwater/offline-bundle", nil)
+	reqNoOrg.Header.Set("Authorization", "Bearer tok-somchai-no-org")
+	recNoOrg := httptest.NewRecorder()
+	srv.ServeHTTP(recNoOrg, reqNoOrg)
+	if recNoOrg.Code != http.StatusForbidden || !strings.Contains(recNoOrg.Body.String(), "missing org_id") {
+		t.Fatalf("expected 403 mentioning missing org_id when OrgID is nil, got %d: %s", recNoOrg.Code, recNoOrg.Body.String())
+	}
+}
+

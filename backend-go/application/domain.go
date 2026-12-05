@@ -2,6 +2,7 @@ package application
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -74,7 +75,7 @@ func (c Claims) ResolveOrgScope(requestedOrgID *int64) (*int64, error) {
 		return requestedOrgID, nil
 	}
 	if c.OrgID == nil {
-		return nil, ErrForbidden
+		return nil, fmt.Errorf("%w: missing org_id claim in token", ErrForbidden)
 	}
 	if requestedOrgID != nil && *requestedOrgID != *c.OrgID {
 		return nil, ErrForbidden

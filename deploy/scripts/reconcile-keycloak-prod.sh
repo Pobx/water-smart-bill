@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Water Smart Bill — Idempotent Keycloak 26 Realm & User Attribute Reconciler
+#
+# Why this exists:
+#   Keycloak 26 enables Declarative User Profile by default with unmanaged
+#   attributes disabled, which silently strips `attributes.org_id` on Admin
+#   REST API user creation (`POST /admin/realms/.../users`) and skips `--import-realm`
+#   once the realm already exists in PostgreSQL.
+#
+# What it reconciles idempotently (zero password changes, zero secret logging):
+#   1. Sets `unmanagedAttributePolicy: "ADMIN_EDIT"` + `org_id` admin-only
+#      attribute on `/admin/realms/water-smart-bill/users/profile` (blocks
+#      end-user self-edit per hunt-idor while allowing Admin API provisioning).
+#   2. Ensures `org-id-attribute` and `water-api-audience` protocol mappers
+#      exist on `water-web` and `water-mobile`.
+#   3. Backfills `attributes.org_id = ["1"]` and realm role mappings on any
+#      existing standard accounts (`admin_hsg`, `somchai_staff`,
+#      `finance_naree`, `resident_sommai`) without touching their passwords.
+# =============================================================================
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ENV_FILE="${ENV_FILE:-$ROOT/deploy/.env.prod}"
+
+if [[ -f "$ENV_FILE" ]]; then
+  # shellcheck disable=SC1090
+  set -a && source "$ENV_FILE" && set +a
+fi
+
+KC_URL="${KEYCLOAK_PUBLIC_URL:-https://auth.wsbill.tech}"
+KC_URL="${KC_URL%/}"
+REALM="${KEYCLOAK_REALM:-water-smart-bill}"
+KC_ADMIN="${KEYCLOAK_ADMIN:-}"
+KC_ADMIN_PW="${KEYCLOAK_ADMIN_PASSWORD:-}"
+
+if [[ -z "$KC_ADMIN" || -z "$KC_ADMIN_PW" ]]; then
+  echo "[ERR] Missing KEYCLOAK_ADMIN or KEYCLOAK_ADMIN_PASSWORD for reconciliation." >&2
+  exit 1
+fi
+
+echo "==> [Keycloak Reconcile] Waiting for $KC_URL/realms/$REALM ..."
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if curl -fsS --max-time 5 "$KC_URL/realms/$REALM" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 3
+done
+
+ADMIN_TOKEN=$(curl -fsS -X POST "${KC_URL}/realms/master/protocol/openid-connect/token" \
+  -d "grant_type=password" \
+  -d "client_id=admin-cli" \
+  --data-urlencode "username=${KC_ADMIN}" \
+  --data-urlencode "password=${KC_ADMIN_PW}" | jq -r '.access_token')
+
+if [[ -z "$ADMIN_TOKEN" || "$ADMIN_TOKEN" == "null" ]]; then
+  echo "[ERR] Failed to authenticate with Keycloak master realm." >&2
+  exit 1
+fi
+
+# 1. Reconcile Declarative User Profile: ADMIN_EDIT + explicit admin-only org_id
+echo "==> [Keycloak Reconcile] Ensuring UserProfile allows admin-managed org_id..."
+PROFILE_JSON=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/users/profile" \
+  -H "Authorization: Bearer ${ADMIN_TOKEN}")
+
+UPDATED_PROFILE=$(printf '%s' "$PROFILE_JSON" | jq '
+  .unmanagedAttributePolicy = "ADMIN_EDIT" |
+  if ([.attributes[]? | select(.name == "org_id")] | length) == 0 then
+    .attributes += [{
+      name: "org_id",
+      displayName: "Organization ID",
+      permissions: { view: ["admin"], edit: ["admin"] },
+      multivalued: false
+    }]
+  else
+    .
+  end
+')
+
+curl -fsS -o /dev/null -X PUT "${KC_URL}/admin/realms/${REALM}/users/profile" \
+  -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d "$UPDATED_PROFILE"
+
+# 2. Ensure protocol mappers on water-web and water-mobile
+for CLIENT_ID in "water-web" "water-mobile"; do
+  CLIENT_UUID=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/clients?clientId=${CLIENT_ID}" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}" | jq -r '.[0].id // empty')
+  if [[ -z "$CLIENT_UUID" ]]; then
+    continue
+  fi
+
+  MAPPERS=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/clients/${CLIENT_UUID}/protocol-mappers/models" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}")
+
+  if [[ $(printf '%s' "$MAPPERS" | jq '[.[] | select(.name == "water-api-audience")] | length') -eq 0 ]]; then
+    echo "  + Adding water-api-audience mapper to ${CLIENT_ID}"
+    curl -fsS -o /dev/null -X POST "${KC_URL}/admin/realms/${REALM}/clients/${CLIENT_UUID}/protocol-mappers/models" \
+      -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "name": "water-api-audience",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-audience-mapper",
+        "consentRequired": false,
+        "config": {
+          "included.client.audience": "water-api",
+          "id.token.claim": "false",
+          "access.token.claim": "true"
+        }
+      }'
+  fi
+
+  if [[ $(printf '%s' "$MAPPERS" | jq '[.[] | select(.name == "org-id-attribute")] | length') -eq 0 ]]; then
+    echo "  + Adding org-id-attribute mapper to ${CLIENT_ID}"
+    curl -fsS -o /dev/null -X POST "${KC_URL}/admin/realms/${REALM}/clients/${CLIENT_UUID}/protocol-mappers/models" \
+      -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "name": "org-id-attribute",
+        "protocol": "openid-connect",
+        "protocolMapper": "oidc-usermodel-attribute-mapper",
+        "consentRequired": false,
+        "config": {
+          "user.attribute": "org_id",
+          "claim.name": "org_id",
+          "jsonType.label": "long",
+          "id.token.claim": "true",
+          "access.token.claim": "true",
+          "userinfo.token.claim": "true"
+        }
+      }'
+  fi
+done
+
+# 3. Reconcile org_id=["1"] and realm role on existing standard accounts
+reconcile_existing_user() {
+  local username="$1"
+  local role_name="$2"
+  local org_id="$3"
+
+  local user_id
+  user_id=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/users?username=${username}&exact=true" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}" | jq -r '.[0].id // empty')
+
+  if [[ -z "$user_id" ]]; then
+    return 0
+  fi
+
+  local user_json current_org
+  user_json=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/users/${user_id}" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}")
+  current_org=$(printf '%s' "$user_json" | jq -r '.attributes.org_id[0] // empty')
+
+  if [[ "$current_org" != "$org_id" ]]; then
+    echo "  ~ Backfilling attributes.org_id=${org_id} for user '${username}'"
+    local updated_user
+    updated_user=$(printf '%s' "$user_json" | jq --arg o "$org_id" '.attributes = ((.attributes // {}) + {org_id: [$o]})')
+    curl -fsS -o /dev/null -X PUT "${KC_URL}/admin/realms/${REALM}/users/${user_id}" \
+      -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+      -H "Content-Type: application/json" \
+      -d "$updated_user"
+  else
+    echo "  = Verified '${username}' has org_id=${current_org}"
+  fi
+
+  local role_json
+  role_json=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/roles/${role_name}" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}")
+  curl -fsS -o /dev/null -X POST "${KC_URL}/admin/realms/${REALM}/users/${user_id}/role-mappings/realm" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+    -H "Content-Type: application/json" \
+    -d "[${role_json}]"
+}
+
+echo "==> [Keycloak Reconcile] Verifying standard accounts org_id & roles..."
+reconcile_existing_user "admin_hsg"       "admin"          "1"
+reconcile_existing_user "somchai_staff"   "tabwater_staff" "1"
+reconcile_existing_user "finance_naree"   "finance_staff"  "1"
+reconcile_existing_user "resident_sommai" "user"           "1"
+
+echo "==> [Keycloak Reconcile] Completed cleanly."
