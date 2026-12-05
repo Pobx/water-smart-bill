@@ -55,6 +55,9 @@ if [[ -z "$ADMIN_TOKEN" || "$ADMIN_TOKEN" == "null" ]]; then
   exit 1
 fi
 
+# Ensure Keycloak 26 Declarative User Profile allows Admin-managed org_id BEFORE creating users
+bash "$ROOT/deploy/scripts/reconcile-keycloak-prod.sh"
+
 create_or_update_user() {
   local username="$1"
   local first_name="$2"
@@ -84,6 +87,19 @@ create_or_update_user() {
       -H "Authorization: Bearer ${ADMIN_TOKEN}" | jq -r '.[0].id')
   else
     echo "  = Updating existing user: ${username} (role=${role_name}, org_id=${org_id})"
+    local curr_user updated_user
+    curr_user=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/users/${existing_id}" \
+      -H "Authorization: Bearer ${ADMIN_TOKEN}")
+    updated_user=$(printf '%s' "$curr_user" | jq \
+      --arg f "$first_name" \
+      --arg l "$last_name" \
+      --arg e "$email" \
+      --arg o "$org_id" \
+      '.firstName = $f | .lastName = $l | .email = $e | .enabled = true | .emailVerified = true | .attributes = ((.attributes // {}) + {org_id: [$o]})')
+    curl -fsS -o /dev/null -X PUT "${KC_URL}/admin/realms/${REALM}/users/${existing_id}" \
+      -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+      -H "Content-Type: application/json" \
+      -d "$updated_user"
   fi
 
   # Set permanent password
