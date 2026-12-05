@@ -10,6 +10,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 
+	"github.com/pobx/water-smart-bill/backend-go/adapters/session"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/web/rest/handler"
 	"github.com/pobx/water-smart-bill/backend-go/application"
 	"github.com/pobx/water-smart-bill/backend-go/application/ports"
@@ -19,6 +20,7 @@ type ServerConfig struct {
 	AppEnv          string
 	Verifier        ports.TokenVerifierInterface
 	Blacklist       ports.TokenBlacklistInterface
+	SessionRegistry ports.SessionRegistryInterface
 	WaterService    ports.WaterBillServiceInterface
 	UploadDir       string
 	OpenAPISpec     []byte
@@ -34,7 +36,7 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 		AllowOrigins: []string{"*"},
 		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
-		AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, "Idempotency-Key"},
+		AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, "Idempotency-Key", "X-Device-Id", "If-None-Match"},
 	}))
 
 	uploadDir := strings.TrimSpace(cfg.UploadDir)
@@ -89,10 +91,59 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	e.GET("/api/v1/liff/bills", restHandler.GetLiffBills)
 	e.POST("/api/v1/liff/link", restHandler.LinkLiffAccount)
 
-	// Protected API Group (Keycloak JWT + Redis Blacklist Check)
+	sessionReg := cfg.SessionRegistry
+	if sessionReg == nil {
+		sessionReg = session.NewStore("")
+	}
+	cfg.SessionRegistry = sessionReg
+
+	// Protected API Group (Keycloak JWT + Redis Blacklist + Single-Device Session Check)
 	api := e.Group("/api/v1", authMiddleware(cfg))
 
-	api.POST("/auth/logout", restHandler.Logout)
+	api.POST("/auth/logout", func(c echo.Context) error {
+		claims := handler.GetClaims(c)
+		deviceID := strings.TrimSpace(c.Request().Header.Get("X-Device-Id"))
+		if claims.Subject != "" && deviceID != "" {
+			_ = sessionReg.ClearSession(c.Request().Context(), claims.Subject, deviceID)
+		}
+		return restHandler.Logout(c)
+	})
+	api.POST("/auth/sessions/register", func(c echo.Context) error {
+		claims := handler.GetClaims(c)
+		deviceID := strings.TrimSpace(c.Request().Header.Get("X-Device-Id"))
+		if deviceID == "" {
+			var body struct {
+				DeviceID string `json:"device_id"`
+			}
+			_ = c.Bind(&body)
+			deviceID = strings.TrimSpace(body.DeviceID)
+		}
+		if deviceID == "" {
+			return handler.WriteProblem(c, http.StatusBadRequest, "Bad Request", "device_id or X-Device-Id header is required")
+		}
+		prev, err := sessionReg.RegisterSession(c.Request().Context(), claims.Subject, deviceID, claims.JTI, 30*24*time.Hour)
+		if err != nil {
+			return handler.WriteProblem(c, http.StatusInternalServerError, "Internal Server Error", "failed to register active session")
+		}
+		revokedPrev := false
+		if prev != nil && prev.DeviceID != deviceID {
+			revokedPrev = true
+			if cfg.Blacklist != nil && prev.JTI != "" {
+				_ = cfg.Blacklist.RevokeToken(c.Request().Context(), prev.JTI, time.Now().Add(24*time.Hour))
+			}
+		}
+		return c.JSON(http.StatusOK, map[string]any{
+			"registered":       true,
+			"device_id":        deviceID,
+			"revoked_previous": revokedPrev,
+		})
+	})
+	api.GET("/auth/sessions/verify", func(c echo.Context) error {
+		return c.JSON(http.StatusOK, map[string]any{
+			"active":    true,
+			"device_id": strings.TrimSpace(c.Request().Header.Get("X-Device-Id")),
+		})
+	})
 	api.GET("/me", restHandler.GetMe)
 
 	// Master Data: SAO (อบต.), Tambons, Villages (Zones/Subzones), Homeowners & Avatars
@@ -191,6 +242,19 @@ func authMiddleware(cfg ServerConfig) echo.MiddlewareFunc {
 				}
 			} else {
 				return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "token verifier not configured")
+			}
+
+			deviceID := strings.TrimSpace(c.Request().Header.Get("X-Device-Id"))
+			isRegisterPath := c.Path() == "/api/v1/auth/sessions/register"
+
+			if cfg.SessionRegistry != nil && !isRegisterPath && deviceID != "" && claims.Subject != "" {
+				active, verifyErr := cfg.SessionRegistry.VerifySession(c.Request().Context(), claims.Subject, deviceID)
+				if verifyErr == nil && !active {
+					return c.JSON(http.StatusUnauthorized, map[string]string{
+						"code":    "SESSION_REVOKED_OTHER_DEVICE",
+						"message": "บัญชีนี้ถูกเข้าสู่ระบบจากอุปกรณ์อื่น",
+					})
+				}
 			}
 
 			if cfg.Blacklist != nil && claims.JTI != "" {

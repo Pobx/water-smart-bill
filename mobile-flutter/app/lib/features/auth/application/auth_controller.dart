@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:app/features/auth/application/pin_controller.dart';
 import 'package:app/features/auth/data/keycloak_auth_repository.dart';
 import 'package:app/features/auth/data/secure_token_store.dart';
 import 'package:app/features/auth/domain/auth_models.dart';
@@ -123,6 +124,7 @@ class AuthController extends Notifier<AuthState> {
     };
 
     await _tokenStore.clearSession();
+    await ref.read(pinControllerProvider.notifier).clearPin();
     try {
       await _authRepository.logoutRemote(idToken: idToken);
     } on AuthFailure {
@@ -130,5 +132,14 @@ class AuthController extends Notifier<AuthState> {
     } finally {
       state = const AuthUnauthenticated();
     }
+  }
+
+  /// Immediate forced logout (used on single-device revocation or 5x wrong PIN).
+  /// Clears tokens and PIN while preserving unsynced offline readings in Drift.
+  Future<void> forceLogout({required String reason}) async {
+    await _tokenStore.clearSession();
+    await ref.read(pinControllerProvider.notifier).clearPin();
+    if (!ref.mounted) return;
+    state = AuthUnauthenticated(lastFailure: InvalidGrantFailure(reason));
   }
 }

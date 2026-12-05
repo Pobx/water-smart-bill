@@ -1,7 +1,10 @@
+import 'package:app/core/db/database_provider.dart';
+import 'package:app/features/auth/auth.dart';
 import 'package:app/features/printing/application/printer_settings_controller.dart';
 import 'package:app/shared/ui/shared_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:thermal_printing/thermal_printing.dart';
 
 /// Printer pairing, paper/Thai mode configuration, and capability test screen.
@@ -33,10 +36,32 @@ class PrinterSettingsScreen extends ConsumerWidget {
         title: const Text('ตั้งค่าเครื่องพิมพ์'),
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: AppSpacing.lg),
+            padding: const EdgeInsets.only(right: AppSpacing.xs),
             child: Center(
               child: AppBadge(label: connLabel, variant: connVariant),
             ),
+          ),
+          IconButton(
+            key: const Key('settings_logout_button'),
+            tooltip: 'ออกจากระบบ',
+            icon: Icon(Icons.logout, color: tokens.destructive),
+            onPressed: () async {
+              final db = ref.read(appDatabaseProvider);
+              try {
+                await ref.read(authControllerProvider.notifier).logout(
+                      hasPendingSync: db.hasPendingSyncReadings,
+                    );
+                if (context.mounted) {
+                  context.go('/login');
+                }
+              } on PendingSyncLogoutBlockedFailure catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(e.message)),
+                  );
+                }
+              }
+            },
           ),
         ],
       ),

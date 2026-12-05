@@ -2273,6 +2273,74 @@ func TestUploadMeterReadingPhoto(t *testing.T) {
 	}
 }
 
+func TestSingleDeviceSessionEnforcementREST(t *testing.T) {
+	store := memory.NewStore()
+	svc := services.NewWaterBillService(store)
+	bl := blacklist.NewStore("")
+	srv := rest.NewServer(rest.ServerConfig{
+		AppEnv:          "demo",
+		Verifier:        &stubVerifier{},
+		Blacklist:       bl,
+		WaterService:    svc,
+		AllowDemoTokens: true,
+	})
+
+	// 1. Device 1 registers active session
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/sessions/register", nil)
+	req1.Header.Set("Authorization", "Bearer demo-jwt-role-tabwater_staff-dev1")
+	req1.Header.Set("X-Device-Id", "device-1")
+	rec1 := httptest.NewRecorder()
+	srv.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 registering device-1, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	// 2. Device 1 verifies active session -> 200 OK
+	reqVerify1 := httptest.NewRequest(http.MethodGet, "/api/v1/auth/sessions/verify", nil)
+	reqVerify1.Header.Set("Authorization", "Bearer demo-jwt-role-tabwater_staff-dev1")
+	reqVerify1.Header.Set("X-Device-Id", "device-1")
+	recVerify1 := httptest.NewRecorder()
+	srv.ServeHTTP(recVerify1, reqVerify1)
+	if recVerify1.Code != http.StatusOK {
+		t.Fatalf("expected 200 verifying device-1, got %d: %s", recVerify1.Code, recVerify1.Body.String())
+	}
+
+	// 3. Device 2 logs in for the same user -> revokes Device 1
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/sessions/register", nil)
+	req2.Header.Set("Authorization", "Bearer demo-jwt-role-tabwater_staff-dev2")
+	req2.Header.Set("X-Device-Id", "device-2")
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 registering device-2, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+
+	// 4. Device 1 calls verify OR /me -> 401 SESSION_REVOKED_OTHER_DEVICE
+	for _, path := range []string{"/api/v1/auth/sessions/verify", "/api/v1/me"} {
+		reqRevoked := httptest.NewRequest(http.MethodGet, path, nil)
+		reqRevoked.Header.Set("Authorization", "Bearer demo-jwt-role-tabwater_staff-dev1")
+		reqRevoked.Header.Set("X-Device-Id", "device-1")
+		recRevoked := httptest.NewRecorder()
+		srv.ServeHTTP(recRevoked, reqRevoked)
+		if recRevoked.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on %s for revoked device-1, got %d: %s", path, recRevoked.Code, recRevoked.Body.String())
+		}
+		if !strings.Contains(recRevoked.Body.String(), "SESSION_REVOKED_OTHER_DEVICE") {
+			t.Fatalf("expected SESSION_REVOKED_OTHER_DEVICE in body on %s, got: %s", path, recRevoked.Body.String())
+		}
+	}
+
+	// 5. Device 2 remains active -> 200 OK
+	reqVerify2 := httptest.NewRequest(http.MethodGet, "/api/v1/auth/sessions/verify", nil)
+	reqVerify2.Header.Set("Authorization", "Bearer demo-jwt-role-tabwater_staff-dev2")
+	reqVerify2.Header.Set("X-Device-Id", "device-2")
+	recVerify2 := httptest.NewRecorder()
+	srv.ServeHTTP(recVerify2, reqVerify2)
+	if recVerify2.Code != http.StatusOK {
+		t.Fatalf("expected 200 verifying active device-2, got %d: %s", recVerify2.Code, recVerify2.Body.String())
+	}
+}
+
 
 
 
