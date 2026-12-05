@@ -18,9 +18,9 @@ abstract final class AppRadius {
   static const double full = 999;
 }
 
-/// Typography font families for Thai/English outdoor legibility.
+/// Typography font families matching the web app (Kanit for Thai/English legibility).
 abstract final class AppTypography {
-  static const String bodyFontFamily = 'Sarabun';
+  static const String bodyFontFamily = 'Kanit';
   static const String displayFontFamily = 'Kanit';
 }
 
