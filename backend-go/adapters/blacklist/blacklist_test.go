@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,7 +39,9 @@ func TestRedisProtocolBlacklistStore(t *testing.T) {
 	}
 	defer ln.Close()
 
+	var mu sync.Mutex
 	keys := map[string]string{}
+	authSeen := false
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -54,25 +57,37 @@ func TestRedisProtocolBlacklistStore(t *testing.T) {
 						return
 					}
 					req := string(buf[:n])
-					if strings.Contains(req, "SETEX") {
+					upper := strings.ToUpper(req)
+					mu.Lock()
+					switch {
+					case strings.Contains(upper, "AUTH") && strings.Contains(req, "backend") && strings.Contains(req, "s3cr3t"):
+						authSeen = true
+						_, _ = c.Write([]byte("+OK\r\n"))
+					case strings.Contains(upper, "SETEX"):
 						keys["revoked"] = "1"
 						_, _ = c.Write([]byte("+OK\r\n"))
-					} else if strings.Contains(req, "EXISTS") {
+					case strings.Contains(upper, "EXISTS"):
 						if keys["revoked"] == "1" {
 							_, _ = c.Write([]byte(":1\r\n"))
 						} else {
 							_, _ = c.Write([]byte(":0\r\n"))
 						}
-					} else {
+					default:
 						_, _ = c.Write([]byte("+OK\r\n"))
 					}
+					mu.Unlock()
 				}
 			}(conn)
 		}
 	}()
 
 	ctx := context.Background()
-	store := blacklist.NewStore(ln.Addr().String())
+	store := blacklist.NewStoreWithOptions(blacklist.Options{
+		Addr:     ln.Addr().String(),
+		Username: "backend",
+		Password: "s3cr3t",
+	})
+	defer store.Close()
 
 	revoked, err := store.IsRevoked(ctx, "jti-redis-1")
 	if err != nil || revoked {
@@ -86,5 +101,12 @@ func TestRedisProtocolBlacklistStore(t *testing.T) {
 	revoked, err = store.IsRevoked(ctx, "jti-redis-1")
 	if err != nil || !revoked {
 		t.Fatalf("expected true after revoke on redis, got %v, err=%v", revoked, err)
+	}
+
+	mu.Lock()
+	sawAuth := authSeen
+	mu.Unlock()
+	if !sawAuth {
+		t.Fatalf("expected go-redis client to authenticate with ACL user/password")
 	}
 }

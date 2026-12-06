@@ -1,7 +1,11 @@
 # Caddy 2 Auto-HTTPS Reverse Proxy for Water Smart Bill (wsbill.tech)
 # Automatically issues and renews Let's Encrypt TLS certificates for:
-#   - https://api.wsbill.tech  -> Go Backend API (:8080)
-#   - https://auth.wsbill.tech -> Keycloak OIDC Server (:8080)
+#   Production:
+#     - https://api.wsbill.tech          -> wsbill-prod-backend:8080
+#     - https://auth.wsbill.tech         -> wsbill-prod-keycloak:8080
+#   Staging:
+#     - https://staging.api.wsbill.tech  -> wsbill-staging-backend:8080
+#     - https://staging.auth.wsbill.tech -> wsbill-staging-keycloak:8080
 
 {
 	email {$ACME_EMAIL:admin@wsbill.tech}
@@ -22,7 +26,7 @@ api.wsbill.tech {
 	@swagger path /swagger /swagger/*
 	respond @swagger 404
 
-	reverse_proxy backend:8080 {
+	reverse_proxy wsbill-prod-backend:8080 {
 		header_up X-Real-IP {remote_host}
 		header_up X-Forwarded-Proto {scheme}
 	}
@@ -38,7 +42,41 @@ auth.wsbill.tech {
 		-Server
 	}
 
-	reverse_proxy keycloak:8080 {
+	reverse_proxy wsbill-prod-keycloak:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+	}
+}
+
+staging.api.wsbill.tech {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy wsbill-staging-backend:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+
+staging.auth.wsbill.tech {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy wsbill-staging-keycloak:8080 {
 		header_up X-Real-IP {remote_host}
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Forwarded-Host {host}

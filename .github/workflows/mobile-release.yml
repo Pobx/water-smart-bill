@@ -61,8 +61,8 @@ jobs:
       FIREBASE_IOS_APP_ID_LOCAL: ${{ secrets.FIREBASE_IOS_APP_ID_LOCAL }}
       LOCAL_API_URL: ${{ secrets.LOCAL_API_URL }}
       LOCAL_KEYCLOAK_ISSUER: ${{ secrets.LOCAL_KEYCLOAK_ISSUER }}
-      PROD_API_URL: ${{ vars.PROD_API_URL || 'https://api.wsbill.tech' }}
-      PROD_KEYCLOAK_ISSUER: ${{ vars.PROD_KEYCLOAK_ISSUER || 'https://auth.wsbill.tech/realms/water-smart-bill' }}
+      PROD_API_URL: ${{ (github.event.inputs.env == 'prod') && (vars.PROD_API_URL || 'https://api.wsbill.tech') || (vars.STAGING_API_URL || 'https://staging.api.wsbill.tech') }}
+      PROD_KEYCLOAK_ISSUER: ${{ (github.event.inputs.env == 'prod') && (vars.PROD_KEYCLOAK_ISSUER || 'https://auth.wsbill.tech/realms/water-smart-bill') || (vars.STAGING_KEYCLOAK_ISSUER || 'https://staging.auth.wsbill.tech/realms/water-smart-bill') }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}

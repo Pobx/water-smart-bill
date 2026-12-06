@@ -1,5 +1,17 @@
 {
   "projects": {
     "default": "water-smart-bill"
+  },
+  "targets": {
+    "water-smart-bill": {
+      "hosting": {
+        "prod": [
+          "water-smart-bill"
+        ],
+        "staging": [
+          "water-smart-bill-staging"
+        ]
+      }
+    }
   }
 }

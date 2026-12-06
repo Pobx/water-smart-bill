@@ -1,0 +1,38 @@
+# =============================================================================
+# Water Smart Bill — Shared Reverse Proxy (Caddy 2 Auto-HTTPS)
+# Runs ONCE on the Hostinger VPS and routes all 4 public domains:
+#   - https://api.wsbill.tech          -> wsbill-prod-backend:8080
+#   - https://auth.wsbill.tech         -> wsbill-prod-keycloak:8080
+#   - https://staging.api.wsbill.tech  -> wsbill-staging-backend:8080
+#   - https://staging.auth.wsbill.tech -> wsbill-staging-keycloak:8080
+#
+# Usage:
+#   docker network create wsbill_proxy_net || true
+#   docker compose -p wsbill-proxy -f deploy/docker-compose.proxy.yml --env-file deploy/.env.prod up -d
+# =============================================================================
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: wsbill-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:-admin@wsbill.tech}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - wsbill_proxy_net
+
+networks:
+  wsbill_proxy_net:
+    external: true
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -82,7 +82,26 @@ curl -fsS -o /dev/null -X PUT "${KC_URL}/admin/realms/${REALM}/users/profile" \
   -H "Content-Type: application/json" \
   -d "$UPDATED_PROFILE"
 
-# 2. Ensure protocol mappers on water-web and water-mobile
+# 2. Ensure water-web redirectUris/webOrigins match CORS_ALLOWED_ORIGINS & protocol mappers exist
+if [[ -n "${CORS_ALLOWED_ORIGINS:-}" ]]; then
+  WEB_CLIENT_UUID=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/clients?clientId=water-web" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}" | jq -r '.[0].id // empty')
+  if [[ -n "$WEB_CLIENT_UUID" ]]; then
+    WEB_CLIENT_JSON=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/clients/${WEB_CLIENT_UUID}" \
+      -H "Authorization: Bearer ${ADMIN_TOKEN}")
+    UPDATED_WEB_CLIENT=$(printf '%s' "$WEB_CLIENT_JSON" | jq --arg origins "$CORS_ALLOWED_ORIGINS" '
+      ($origins | split(",") | map(gsub("^\\s+|\\s+$"; "") | sub("/+$"; "")) | map(select(length > 0))) as $list |
+      .webOrigins = ((.webOrigins // []) + $list | unique) |
+      .redirectUris = ((.redirectUris // []) + ($list | map(. + "/*")) | unique)
+    ')
+    curl -fsS -o /dev/null -X PUT "${KC_URL}/admin/realms/${REALM}/clients/${WEB_CLIENT_UUID}" \
+      -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+      -H "Content-Type: application/json" \
+      -d "$UPDATED_WEB_CLIENT"
+    echo "  = Reconciled water-web redirectUris & webOrigins for ${CORS_ALLOWED_ORIGINS}"
+  fi
+fi
+
 for CLIENT_ID in "water-web" "water-mobile"; do
   CLIENT_UUID=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/clients?clientId=${CLIENT_ID}" \
     -H "Authorization: Bearer ${ADMIN_TOKEN}" | jq -r '.[0].id // empty')
