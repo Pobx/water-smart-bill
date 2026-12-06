@@ -40,7 +40,7 @@ if [[ -z "$KC_ADMIN" || -z "$KC_ADMIN_PW" ]]; then
 fi
 
 echo "==> [Keycloak Reconcile] Waiting for $KC_URL/realms/$REALM ..."
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for _ in $(seq 1 30); do
   if curl -fsS --max-time 5 "$KC_URL/realms/$REALM" >/dev/null 2>&1; then
     break
   fi

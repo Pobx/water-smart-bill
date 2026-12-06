@@ -70,14 +70,28 @@ run_deploy_on_vps() {
   docker network inspect wsbill_proxy_net >/dev/null 2>&1 || docker network create wsbill_proxy_net
 
   # One-time graceful cleanup if migrating from legacy single-stack containers
+  local migrated_legacy=0
   if docker ps -a --format '{{.Names}}' | grep -qx 'wsbill-backend'; then
-    echo "==> Migrating from legacy single-stack containers to isolated proxy + stack..."
+    echo "==> Migrating from legacy single-stack containers to isolated proxy + stacks..."
     docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod down --remove-orphans || true
+    migrated_legacy=1
   fi
 
   echo "==> Starting / updating Shared Caddy Reverse Proxy..."
   docker compose -p wsbill-proxy -f deploy/docker-compose.proxy.yml --env-file "$env_file" up -d --remove-orphans
   docker exec wsbill-caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || true
+
+  # Keep Production online immediately if legacy prod was torn down during a staging deploy
+  if [[ "$migrated_legacy" -eq 1 && "$TARGET_ENV" == "staging" && -f "deploy/.env.prod" ]]; then
+    if grep -q '^REDIS_PASSWORD=' deploy/.env.prod && grep -q '^KEYCLOAK_PUBLIC_URL=' deploy/.env.prod; then
+      echo "==> Bringing up isolated prod stack 'wsbill-prod' so Production stays online..."
+      STACK_ENV="prod" IMAGE_TAG="$IMAGE_TAG" \
+        docker compose -p wsbill-prod -f deploy/docker-compose.stack.yml --env-file deploy/.env.prod up -d --remove-orphans
+    else
+      echo "[WARN] Legacy prod stack stopped for Shared Caddy migration, but deploy/.env.prod is missing REDIS_PASSWORD or KEYCLOAK_PUBLIC_URL." >&2
+      echo "       Add them to deploy/.env.prod and run deploy with target_env=prod to bring Production back up." >&2
+    fi
+  fi
 
   echo "==> Pulling backend image tag: $IMAGE_TAG (env=$TARGET_ENV)"
   STACK_ENV="$TARGET_ENV" IMAGE_TAG="$IMAGE_TAG" \
