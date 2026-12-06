@@ -116,6 +116,33 @@ class BluetoothPrinterChannel(
                     postSuccess(result, true)
                 }
             }
+            "getAppVersion" -> {
+                try {
+                    val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        activity.packageManager.getPackageInfo(
+                            activity.packageName,
+                            PackageManager.PackageInfoFlags.of(0),
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        activity.packageManager.getPackageInfo(activity.packageName, 0)
+                    }
+                    val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        pkgInfo.longVersionCode
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pkgInfo.versionCode.toLong()
+                    }
+                    result.success(
+                        hashMapOf(
+                            "version" to (pkgInfo.versionName ?: "1.1.0"),
+                            "buildNumber" to versionCode.toString(),
+                        ),
+                    )
+                } catch (e: Throwable) {
+                    result.error("VERSION_ERROR", e.message ?: "Unable to read app version", null)
+                }
+            }
             else -> result.notImplemented()
         }
     }

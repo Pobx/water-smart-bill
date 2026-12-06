@@ -54,12 +54,16 @@ SELECT o.id, o.org_code, o.org_name, COALESCE(o.org_address, ''),
        COALESCE(o.org_dept_name, ''), COALESCE(o.org_head_name, ''),
        COALESCE(o.fin_head_name, ''), COALESCE(o.tw_head_name, ''),
        COALESCE(o.org_logo_img, ''), COALESCE(o.meternumbercode, 'HSG'),
-       COALESCE(o.cutmeter_count, 3), COALESCE(o.vat, 7.0)::float8
+       COALESCE(o.cutmeter_count, 3), COALESCE(o.vat, 7.0)::float8,
+       COALESCE(o.qr_payment_mode, 'none'), COALESCE(o.qr_biller_id, ''),
+       COALESCE(o.qr_promptpay_id, ''), COALESCE(o.qr_merchant_name, ''),
+       COALESCE(o.payment_due_days, 15)
 FROM organizations o
 LEFT JOIN tambons t ON t.id = o.org_tambon_id_fk
 LEFT JOIN districts d ON d.id = o.org_district_id_fk
 LEFT JOIN provinces p ON p.id = o.org_province_id_fk
 WHERE ($1::bigint IS NULL OR o.id = $1)
+  AND o.deleted_at IS NULL
 ORDER BY o.id
 LIMIT 1
 `
@@ -72,6 +76,7 @@ LIMIT 1
 		&org.Zipcode, &org.Phone, &org.DeptName,
 		&org.HeadName, &org.FinHeadName, &org.TwHeadName,
 		&org.LogoImg, &org.MeterPrefix, &org.CutMeterThreshold, &org.VatRate,
+		&org.QrPaymentMode, &org.QrBillerID, &org.QrPromptpayID, &org.QrMerchantName, &org.PaymentDueDays,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.Organization{}, application.ErrNotFound
@@ -80,6 +85,14 @@ LIMIT 1
 }
 
 func (s *Store) UpsertOrganization(ctx context.Context, orgID int64, cmd application.UpsertOrganizationCommand) (application.Organization, error) {
+	qrMode := strings.ToLower(strings.TrimSpace(cmd.QrPaymentMode))
+	if qrMode == "" {
+		qrMode = "none"
+	}
+	dueDays := cmd.PaymentDueDays
+	if dueDays <= 0 {
+		dueDays = 15
+	}
 	const q = `
 UPDATE organizations
 SET org_code = $2,
@@ -92,8 +105,14 @@ SET org_code = $2,
     tw_head_name = $9,
     meternumbercode = COALESCE(NULLIF($10, ''), meternumbercode),
     vat = CASE WHEN $11::numeric > 0 THEN $11::numeric ELSE vat END,
+    org_logo_img = COALESCE($12, org_logo_img),
+    qr_payment_mode = $13,
+    qr_biller_id = $14,
+    qr_promptpay_id = $15,
+    qr_merchant_name = $16,
+    payment_due_days = $17,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 `
 	_, err := s.db.Exec(ctx, q,
 		orgID, strings.TrimSpace(cmd.Code), strings.TrimSpace(cmd.Name),
@@ -101,6 +120,9 @@ WHERE id = $1
 		strings.TrimSpace(cmd.DeptName), strings.TrimSpace(cmd.HeadName),
 		strings.TrimSpace(cmd.FinHeadName), strings.TrimSpace(cmd.TwHeadName),
 		strings.TrimSpace(cmd.MeterPrefix), cmd.VatRate,
+		strings.TrimSpace(cmd.LogoImg), qrMode,
+		strings.TrimSpace(cmd.QrBillerID), strings.TrimSpace(cmd.QrPromptpayID),
+		strings.TrimSpace(cmd.QrMerchantName), dueDays,
 	)
 	if err != nil {
 		return application.Organization{}, err
@@ -361,6 +383,7 @@ LIMIT 1
 SELECT tier_order, min_units, max_units, rate_per_unit::float8, COALESCE(comment, '')
 FROM tw_meter_type_rate_tiers
 WHERE meter_type_rate_config_id = $1
+  AND deleted_at IS NULL
 ORDER BY tier_order
 `
 	rows, err := s.db.Query(ctx, qTiers, rc.ID)
@@ -386,7 +409,7 @@ func (s *Store) SaveRateConfig(ctx context.Context, orgID int64, cmd application
 	}
 	_, _ = s.db.Exec(ctx, `UPDATE tw_meter_types SET reserve_fee = $2, meter_type_name = COALESCE(NULLIF($3, ''), meter_type_name) WHERE id = $1`, rc.MeterTypeID, cmd.ReserveFee, strings.TrimSpace(cmd.MeterTypeName))
 	_, _ = s.db.Exec(ctx, `UPDATE tw_meter_type_rate_configs SET vat = $2 WHERE id = $1`, rc.ID, cmd.VatPercent)
-	_, _ = s.db.Exec(ctx, `DELETE FROM tw_meter_type_rate_tiers WHERE meter_type_rate_config_id = $1`, rc.ID)
+	_, _ = s.db.Exec(ctx, `UPDATE tw_meter_type_rate_tiers SET deleted_at = NOW() WHERE meter_type_rate_config_id = $1 AND deleted_at IS NULL`, rc.ID)
 	for _, t := range cmd.Tiers {
 		_, err := s.db.Exec(ctx, `
 INSERT INTO tw_meter_type_rate_tiers (meter_type_rate_config_id, tier_order, min_units, max_units, rate_per_unit, comment)
@@ -441,7 +464,7 @@ WHERE rc.id = $1 AND ($2::bigint IS NULL OR rc.org_id = $2)
 	if _, err := tx.Exec(ctx, `UPDATE organizations SET vat = $2, updated_at = NOW() WHERE id = $1`, foundOrgID, cmd.VatPercent); err != nil {
 		return application.MeterRateConfig{}, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM tw_meter_type_rate_tiers WHERE meter_type_rate_config_id = $1`, foundID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE tw_meter_type_rate_tiers SET deleted_at = NOW() WHERE meter_type_rate_config_id = $1 AND deleted_at IS NULL`, foundID); err != nil {
 		return application.MeterRateConfig{}, err
 	}
 	for _, t := range cmd.Tiers {
@@ -693,6 +716,7 @@ LEFT JOIN users u ON u.id = m.user_id
 LEFT JOIN zones z ON z.id = m.undertake_zone_id
 LEFT JOIN invoice_period p ON p.id = inv.inv_period_id_fk
 WHERE ($1::bigint IS NULL OR inv.org_id = $1)
+  AND inv.deleted_at IS NULL
   AND ($2::bigint IS NULL OR inv.inv_period_id_fk = $2)
   AND ($3::bigint IS NULL OR m.route_id = $3)
 ORDER BY inv.id DESC
@@ -792,6 +816,7 @@ LEFT JOIN users u ON u.id = m.user_id
 LEFT JOIN zones z ON z.id = m.undertake_zone_id
 LEFT JOIN invoice_period p ON p.id = inv.inv_period_id_fk
 WHERE ($1::bigint IS NULL OR inv.org_id = $1)
+  AND inv.deleted_at IS NULL
   AND ($2::text = '' OR inv.status = $2)
   AND ($3::bigint IS NULL OR inv.inv_period_id_fk = $3)
 ORDER BY inv.id DESC
@@ -878,6 +903,7 @@ LEFT JOIN zones z ON z.id = m.undertake_zone_id
 LEFT JOIN invoice_period p ON p.id = inv.inv_period_id_fk
 WHERE m.user_id = $1
   AND ($2::bigint IS NULL OR inv.org_id = $2)
+  AND inv.deleted_at IS NULL
   AND inv.status IN ('invoice', 'owe')
 ORDER BY inv.inv_period_id_fk ASC, inv.id ASC
 `

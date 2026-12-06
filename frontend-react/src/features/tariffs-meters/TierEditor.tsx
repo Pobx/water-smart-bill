@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { RateTier } from '@/features/billing/utils/waterBillCalculator'
-import { NumericInput } from '@/shared/ui'
+import { ConfirmDialog, NumericInput } from '@/shared/ui'
 
 export interface TierEditorSavePayload {
   vat: number
@@ -90,6 +90,8 @@ export function TierEditor({
   const [draftReserveFee, setDraftReserveFee] = useState<number>(reserveFee)
   const [draftTiers, setDraftTiers] = useState<RateTier[]>(tiers)
   const [validationError, setValidationError] = useState<string | null>(null)
+  const [confirmRemoveIdx, setConfirmRemoveIdx] = useState<number | null>(null)
+  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false)
 
   useEffect(() => {
     setDraftVat(vatRate)
@@ -156,6 +158,13 @@ export function TierEditor({
   }
 
   function handleRemoveTier(idx: number) {
+    setConfirmRemoveIdx(idx)
+  }
+
+  function confirmRemoveTier() {
+    if (confirmRemoveIdx === null) return
+    const idx = confirmRemoveIdx
+    setConfirmRemoveIdx(null)
     setValidationError(null)
     setDraftTiers((prev) => {
       if (prev.length <= 1) return prev
@@ -165,7 +174,7 @@ export function TierEditor({
     })
   }
 
-  async function handleSaveClick() {
+  function handleSaveClick() {
     const check = validateTierConfig(draftVat, draftReserveFee, draftTiers)
     if (!check.valid) {
       setValidationError(check.error)
@@ -173,10 +182,15 @@ export function TierEditor({
     }
     setValidationError(null)
     setDraftTiers(check.normalizedTiers)
+    setConfirmSaveOpen(true)
+  }
+
+  async function confirmSaveRateConfig() {
+    setConfirmSaveOpen(false)
     await onSave({
       vat: draftVat,
       reserve_fee: draftReserveFee,
-      tiers: check.normalizedTiers,
+      tiers: draftTiers,
     })
   }
 
@@ -335,6 +349,26 @@ export function TierEditor({
           {isSaving ? 'กำลังบันทึก...' : 'บันทึกอัตราค่าน้ำ'}
         </button>
       </div>
+
+      <ConfirmDialog
+        open={confirmRemoveIdx !== null}
+        title="ยืนยันการลบขั้นอัตราค่าน้ำ (Soft Delete)"
+        description={`ต้องการลบ Tier #${(confirmRemoveIdx ?? 0) + 1} ออกจากรายการใช่หรือไม่? (เมื่อบันทึก ระบบจะเก็บประวัติเดิมไว้แบบ Soft Delete)`}
+        confirmLabel="ยืนยันการลบ"
+        variant="danger"
+        onConfirm={confirmRemoveTier}
+        onCancel={() => setConfirmRemoveIdx(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmSaveOpen}
+        title="ยืนยันการบันทึกอัตราค่าน้ำ"
+        description={`ต้องการบันทึกอัตราค่าน้ำ ${draftTiers.length} ขั้นบันได (ค่ารักษามาตร ${draftReserveFee} บาท, VAT ${draftVat}%) ใช่หรือไม่?`}
+        confirmLabel="ยืนยันบันทึก"
+        isSubmitting={isSaving}
+        onConfirm={confirmSaveRateConfig}
+        onCancel={() => setConfirmSaveOpen(false)}
+      />
     </div>
   )
 }

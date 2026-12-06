@@ -40,6 +40,7 @@ func TestActualMigrationFilesIntegrity(t *testing.T) {
 		"000005_add_payment_batches_debt_notices.up.sql",
 		"000006_add_meter_status_org_threshold.up.sql",
 		"000007_add_incidents.up.sql",
+		"000008_add_org_qr_and_soft_delete.up.sql",
 	}
 	if len(ups) != len(expectedUp) {
 		t.Fatalf("expected %d up migrations, got %d: %v", len(expectedUp), len(ups), ups)

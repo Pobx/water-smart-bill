@@ -72,8 +72,7 @@ class PrinterSettingsState {
   PaperWidthMm get paperWidth =>
       activeProfile?.paperWidth ?? PaperWidthMm.mm58;
 
-  RendererMode get rendererMode =>
-      activeProfile?.rendererMode ?? RendererMode.auto;
+  RendererMode get rendererMode => RendererMode.raster;
 
   PrinterSettingsState copyWith({
     PrinterProfile? activeProfile,
@@ -156,7 +155,7 @@ class PrinterSettingsController extends Notifier<PrinterSettingsState> {
           name: 'เครื่องพิมพ์เริ่มต้น',
           transport: TransportKind.spp,
           paperWidth: PaperWidthMm.mm58,
-          rendererMode: RendererMode.auto,
+          rendererMode: RendererMode.raster,
           codePage: 26,
         );
   }
@@ -179,7 +178,7 @@ class PrinterSettingsController extends Notifier<PrinterSettingsState> {
       name: row.name,
       transport: TransportKind.fromWire(row.transport),
       paperWidth: PaperWidthMm.fromMm(row.paperMm),
-      rendererMode: RendererMode.fromWire(row.rendererMode),
+      rendererMode: RendererMode.raster,
       codePage: int.tryParse(row.codepage ?? '') ?? 26,
       bleMtu: row.bleMtu,
       chunkDelayMs: row.chunkDelayMs,
@@ -247,7 +246,7 @@ class PrinterSettingsController extends Notifier<PrinterSettingsState> {
       name: device.name,
       transport: device.transport,
       paperWidth: existing?.paperWidth ?? PaperWidthMm.mm58,
-      rendererMode: existing?.rendererMode ?? RendererMode.auto,
+      rendererMode: RendererMode.raster,
       codePage: existing?.codePage ?? 26,
       bleMtu: existing?.bleMtu,
       chunkDelayMs: existing?.chunkDelayMs,
@@ -278,9 +277,12 @@ class PrinterSettingsController extends Notifier<PrinterSettingsState> {
     state = state.copyWith(activeProfile: updated);
   }
 
-  /// Updates Thai print renderer mode (`auto`, `text`, `raster`) and persists.
-  Future<void> setRendererMode(RendererMode mode) async {
-    final updated = _currentProfileOrDefault().copyWith(rendererMode: mode);
+  /// Receipt printing is locked to [RendererMode.raster] (ภาพ) so every 58mm/80mm
+  /// Bluetooth printer renders crisp Thai text, logos, and QR codes.
+  Future<void> setRendererMode(RendererMode _) async {
+    final updated = _currentProfileOrDefault().copyWith(
+      rendererMode: RendererMode.raster,
+    );
     await _persistProfile(updated);
     state = state.copyWith(activeProfile: updated);
   }

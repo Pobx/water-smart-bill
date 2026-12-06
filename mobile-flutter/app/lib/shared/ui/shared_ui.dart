@@ -5,5 +5,6 @@ export 'app_error_retry_view.dart';
 export 'app_loading_overlay.dart';
 export 'app_skeleton.dart';
 export 'app_theme.dart';
+export 'app_version_footer.dart';
 export 'numeric_keypad.dart';
 export 'tokens.dart';

@@ -150,42 +150,6 @@ class PrinterSettingsScreen extends ConsumerWidget {
                   ],
                 ),
                 const SizedBox(height: AppSpacing.lg),
-                Text(
-                  'โหมดพิมพ์ภาษาไทย',
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _SelectableChipButton(
-                        label: 'อัตโนมัติ',
-                        selected: state.rendererMode == RendererMode.auto,
-                        onTap: () =>
-                            controller.setRendererMode(RendererMode.auto),
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Expanded(
-                      child: _SelectableChipButton(
-                        label: 'ข้อความ',
-                        selected: state.rendererMode == RendererMode.text,
-                        onTap: () =>
-                            controller.setRendererMode(RendererMode.text),
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Expanded(
-                      child: _SelectableChipButton(
-                        label: 'ภาพ',
-                        selected: state.rendererMode == RendererMode.raster,
-                        onTap: () =>
-                            controller.setRendererMode(RendererMode.raster),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.lg),
                 AppButton(
                   label: 'ทดสอบพิมพ์',
                   icon: Icons.receipt_long_outlined,
@@ -276,6 +240,8 @@ class PrinterSettingsScreen extends ConsumerWidget {
                 ),
               );
             }),
+          const SizedBox(height: AppSpacing.lg),
+          const AppVersionFooter(),
         ],
       ),
     );

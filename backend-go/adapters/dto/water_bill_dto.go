@@ -18,9 +18,14 @@ type UpsertOrganizationDTO struct {
 	HeadName    string  `json:"org_head_name"`
 	FinHeadName string  `json:"fin_head_name"`
 	TwHeadName  string  `json:"tw_head_name"`
-	LogoImg     string  `json:"org_logo_img"`
-	MeterPrefix string  `json:"meternumbercode"`
-	VatRate     float64 `json:"vat"`
+	LogoImg        string  `json:"org_logo_img"`
+	MeterPrefix    string  `json:"meternumbercode"`
+	VatRate        float64 `json:"vat"`
+	QrPaymentMode  string  `json:"qr_payment_mode"`
+	QrBillerID     string  `json:"qr_biller_id"`
+	QrPromptpayID  string  `json:"qr_promptpay_id"`
+	QrMerchantName string  `json:"qr_merchant_name"`
+	PaymentDueDays int     `json:"payment_due_days"`
 }
 
 func NewUpsertOrganizationDTO() *UpsertOrganizationDTO {
@@ -33,21 +38,26 @@ func (d *UpsertOrganizationDTO) Bind(c echo.Context) error {
 
 func (d *UpsertOrganizationDTO) ConvertToEntity() (application.UpsertOrganizationCommand, error) {
 	cmd := application.UpsertOrganizationCommand{
-		Code:        d.Code,
-		Name:        d.Name,
-		Address:     d.Address,
-		TambonID:    d.TambonID,
-		DistrictID:  d.DistrictID,
-		ProvinceID:  d.ProvinceID,
-		Zipcode:     d.Zipcode,
-		Phone:       d.Phone,
-		DeptName:    d.DeptName,
-		HeadName:    d.HeadName,
-		FinHeadName: d.FinHeadName,
-		TwHeadName:  d.TwHeadName,
-		LogoImg:     d.LogoImg,
-		MeterPrefix: d.MeterPrefix,
-		VatRate:     d.VatRate,
+		Code:           d.Code,
+		Name:           d.Name,
+		Address:        d.Address,
+		TambonID:       d.TambonID,
+		DistrictID:     d.DistrictID,
+		ProvinceID:     d.ProvinceID,
+		Zipcode:        d.Zipcode,
+		Phone:          d.Phone,
+		DeptName:       d.DeptName,
+		HeadName:       d.HeadName,
+		FinHeadName:    d.FinHeadName,
+		TwHeadName:     d.TwHeadName,
+		LogoImg:        d.LogoImg,
+		MeterPrefix:    d.MeterPrefix,
+		VatRate:        d.VatRate,
+		QrPaymentMode:  d.QrPaymentMode,
+		QrBillerID:     d.QrBillerID,
+		QrPromptpayID:  d.QrPromptpayID,
+		QrMerchantName: d.QrMerchantName,
+		PaymentDueDays: d.PaymentDueDays,
 	}
 	if _, err := cmd.IsValid(); err != nil {
 		return application.UpsertOrganizationCommand{}, err
