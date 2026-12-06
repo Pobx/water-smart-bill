@@ -30,6 +30,15 @@ describe('Login Gate & Role-Based UI (Keycloak + Fallback)', () => {
     expect(screen.getByLabelText('รหัสผ่าน')).toBeInTheDocument()
     expect(screen.queryByText(/ผู้ใช้: somchai_staff/i)).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Left Sidebar')).not.toBeInTheDocument()
+    expect(screen.queryByText(/บัญชีทดสอบตามบทบาท/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/water1234/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/admin_hsg/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/finance_naree/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/resident_sommai/i)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('ชื่อผู้ใช้')).not.toHaveAttribute(
+      'placeholder',
+      expect.stringMatching(/admin_hsg|somchai_staff/i)
+    )
   })
 
   it('rejects invalid credentials and keeps user on Login Screen', async () => {

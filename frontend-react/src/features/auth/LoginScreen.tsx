@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react'
 import { getWebVersionLabel } from '@/shared/config/appVersion'
-import { DEMO_ACCOUNTS } from './authApi'
 
 export interface LoginScreenProps {
   isLoggingIn: boolean
@@ -21,11 +20,6 @@ export function LoginScreen({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     await onLogin(username, password)
-  }
-
-  function fillDemoAccount(demoUsername: string, demoPassword: string) {
-    setUsername(demoUsername)
-    setPassword(demoPassword)
   }
 
   return (
@@ -83,7 +77,7 @@ export function LoginScreen({
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="เช่น admin_hsg, somchai_staff"
+                placeholder="กรอกชื่อผู้ใช้"
                 required
                 className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-2xs focus:border-sky-500 focus:outline-hidden focus:ring-2 focus:ring-sky-500/20"
               />
@@ -116,33 +110,6 @@ export function LoginScreen({
               {isLoggingIn ? 'กำลังตรวจสอบสิทธิ์...' : 'เข้าสู่ระบบ'}
             </button>
           </form>
-
-          {/* Quick Demo Accounts Reference */}
-          <div className="mt-6 border-t border-slate-100 pt-4">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              บัญชีทดสอบตามบทบาท (รหัสผ่าน: water1234)
-            </div>
-            <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.username}
-                  type="button"
-                  onClick={() => fillDemoAccount(acc.username, acc.password)}
-                  className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2 text-left text-xs transition hover:border-sky-300 hover:bg-sky-50"
-                >
-                  <span className="text-base">{acc.icon}</span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate font-semibold text-slate-800">
-                      {acc.username}
-                    </div>
-                    <div className="truncate text-[10px] text-slate-500">
-                      {acc.roleLabel}
-                    </div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
         <footer
           data-testid="web-version-footer"
