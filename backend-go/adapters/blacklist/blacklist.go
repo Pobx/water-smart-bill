@@ -1,28 +1,62 @@
 package blacklist
 
 import (
-	"bufio"
 	"context"
-	"fmt"
-	"net"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
-// Store implements domain.TokenBlacklist backed by Redis (via native RESP TCP protocol)
-// with an automatic thread-safe in-memory cache/fallback.
+// Options configures Redis connectivity for the token blacklist store.
+type Options struct {
+	Addr     string
+	Username string
+	Password string
+}
+
+// Store implements domain.TokenBlacklist backed by Redis (via go-redis/v9 with
+// connection pooling and ACL auth) with an automatic thread-safe in-memory
+// cache/fallback when Redis is unconfigured or temporarily unreachable.
 type Store struct {
-	redisAddr string
-	mu        sync.RWMutex
-	mem       map[string]time.Time
+	client *redis.Client
+	mu     sync.RWMutex
+	mem    map[string]time.Time
 }
 
 func NewStore(redisAddr string) *Store {
-	return &Store{
-		redisAddr: strings.TrimSpace(redisAddr),
-		mem:       make(map[string]time.Time),
+	return NewStoreWithOptions(Options{Addr: redisAddr})
+}
+
+func NewStoreWithOptions(opts Options) *Store {
+	addr := strings.TrimSpace(opts.Addr)
+	var client *redis.Client
+	if addr != "" {
+		client = redis.NewClient(&redis.Options{
+			Addr:            addr,
+			Username:        strings.TrimSpace(opts.Username),
+			Password:        opts.Password,
+			Protocol:        2,
+			DisableIdentity: true,
+			DialTimeout:     1500 * time.Millisecond,
+			ReadTimeout:     1500 * time.Millisecond,
+			WriteTimeout:    1500 * time.Millisecond,
+			PoolSize:        10,
+			MinIdleConns:    1,
+		})
 	}
+	return &Store{
+		client: client,
+		mem:    make(map[string]time.Time),
+	}
+}
+
+func (s *Store) Close() error {
+	if s.client != nil {
+		return s.client.Close()
+	}
+	return nil
 }
 
 func (s *Store) RevokeToken(ctx context.Context, jti string, expiresAt time.Time) error {
@@ -38,16 +72,15 @@ func (s *Store) RevokeToken(ctx context.Context, jti string, expiresAt time.Time
 	if seconds <= 0 {
 		seconds = 60
 	}
+	effectiveTTL := time.Duration(seconds) * time.Second
 
 	s.mu.Lock()
-	s.mem[trimmed] = time.Now().Add(time.Duration(seconds) * time.Second)
+	s.mem[trimmed] = time.Now().Add(effectiveTTL)
 	s.mu.Unlock()
 
-	if s.redisAddr != "" {
+	if s.client != nil {
 		key := "blacklist:jwt:" + trimmed
-		cmd := fmt.Sprintf("*4\r\n$5\r\nSETEX\r\n$%d\r\n%s\r\n$%d\r\n%d\r\n$1\r\n1\r\n",
-			len(key), key, len(fmt.Sprintf("%d", seconds)), seconds)
-		_, _ = s.sendRedisCmd(ctx, cmd)
+		_ = s.client.SetEx(ctx, key, "1", effectiveTTL).Err()
 	}
 	return nil
 }
@@ -58,13 +91,10 @@ func (s *Store) IsRevoked(ctx context.Context, jti string) (bool, error) {
 		return false, nil
 	}
 
-	if s.redisAddr != "" {
+	if s.client != nil {
 		key := "blacklist:jwt:" + trimmed
-		cmd := fmt.Sprintf("*2\r\n$6\r\nEXISTS\r\n$%d\r\n%s\r\n", len(key), key)
-		if resp, err := s.sendRedisCmd(ctx, cmd); err == nil {
-			if strings.HasPrefix(resp, ":1") {
-				return true, nil
-			}
+		if count, err := s.client.Exists(ctx, key).Result(); err == nil && count > 0 {
+			return true, nil
 		}
 	}
 
@@ -81,23 +111,4 @@ func (s *Store) IsRevoked(ctx context.Context, jti string) (bool, error) {
 		return false, nil
 	}
 	return true, nil
-}
-
-func (s *Store) sendRedisCmd(ctx context.Context, rawCmd string) (string, error) {
-	d := net.Dialer{Timeout: 1500 * time.Millisecond}
-	conn, err := d.DialContext(ctx, "tcp", s.redisAddr)
-	if err != nil {
-		return "", err
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
-	if _, err := conn.Write([]byte(rawCmd)); err != nil {
-		return "", err
-	}
-	reader := bufio.NewReader(conn)
-	line, err := reader.ReadString('\n')
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(line), nil
 }

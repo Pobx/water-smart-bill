@@ -53,10 +53,10 @@ jobs:
           VITE_APP_ENV: ${{ github.event.inputs.target_env || 'staging' }}
         run: npm run build
 
-      - name: Generate production runtime config.js
+      - name: Generate runtime config.js
         env:
-          API_BASE_URL: ${{ vars.PROD_API_URL || 'https://api.wsbill.tech' }}
-          KEYCLOAK_AUTHORITY: ${{ vars.PROD_KEYCLOAK_ISSUER || 'https://auth.wsbill.tech/realms/water-smart-bill' }}
+          API_BASE_URL: ${{ (github.event.inputs.target_env == 'prod') && (vars.PROD_API_URL || 'https://api.wsbill.tech') || (vars.STAGING_API_URL || 'https://staging.api.wsbill.tech') }}
+          KEYCLOAK_AUTHORITY: ${{ (github.event.inputs.target_env == 'prod') && (vars.PROD_KEYCLOAK_ISSUER || 'https://auth.wsbill.tech/realms/water-smart-bill') || (vars.STAGING_KEYCLOAK_ISSUER || 'https://staging.auth.wsbill.tech/realms/water-smart-bill') }}
           KEYCLOAK_CLIENT_ID: water-web
           APP_ENV: ${{ github.event.inputs.target_env || 'staging' }}
         run: |
@@ -87,11 +87,12 @@ jobs:
             exit 1
           fi
 
-      - name: Deploy to Firebase Hosting (app.wsbill.tech)
+      - name: Deploy to Firebase Hosting (${{ github.event.inputs.target_env || 'staging' }})
         env:
           GOOGLE_APPLICATION_CREDENTIALS: /tmp/firebase-hosting-sa.json
           FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID || 'water-smart-bill' }}
-        run: npx --yes firebase-tools deploy --only hosting --project "$FIREBASE_PROJECT_ID" --non-interactive
+          TARGET_ENV: ${{ github.event.inputs.target_env || 'staging' }}
+        run: npx --yes firebase-tools deploy --only "hosting:${TARGET_ENV}" --project "$FIREBASE_PROJECT_ID" --non-interactive
 
       - name: Clean up Service Account file
         if: always()
@@ -111,7 +112,7 @@ jobs:
           COMMIT_MSG: ${{ github.event.head_commit.message || 'Manual web deploy' }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          LIVE_URL: https://app.wsbill.tech
+          LIVE_URL: ${{ (github.event.inputs.target_env == 'prod') && 'https://app.wsbill.tech' || 'https://staging.wsbill.tech' }}
           TRIGGERED_BY: ${{ github.actor }}
         run: |
           chmod +x deploy/scripts/notify-slack.sh

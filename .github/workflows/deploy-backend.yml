@@ -109,10 +109,11 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER || 'root' }}
+          TARGET_ENV: ${{ github.event.inputs.target_env || 'staging' }}
           TARGET_TAG: ${{ github.event.inputs.image_tag || needs.test-and-build.outputs.image_tag || 'latest' }}
         run: |
           chmod +x deploy/scripts/deploy-vps.sh
-          VPS_SSH_KEY_PATH="$HOME/.ssh/vps_deploy_key" ./deploy/scripts/deploy-vps.sh --tag "$TARGET_TAG"
+          VPS_SSH_KEY_PATH="$HOME/.ssh/vps_deploy_key" ./deploy/scripts/deploy-vps.sh --env "$TARGET_ENV" --tag "$TARGET_TAG"
 
       - name: Clean up SSH key
         if: always()
@@ -136,13 +137,13 @@ jobs:
           IMAGE_TAG: ${{ github.event.inputs.image_tag || needs.test-and-build.outputs.image_tag || 'latest' }}
           SERVICE_NAME: water-smart-bill-backend
           ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod') && 'PRODUCTION' || 'STAGING' }}
-          TARGET_HOST: Hostinger VPS / api.wsbill.tech
+          TARGET_HOST: ${{ (github.event.inputs.target_env == 'prod') && 'Hostinger VPS / api.wsbill.tech' || 'Hostinger VPS / staging.api.wsbill.tech' }}
           BRANCH: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
           COMMIT_MSG: ${{ github.event.head_commit.message || 'Manual backend deploy' }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          LIVE_URL: https://api.wsbill.tech/healthz
+          LIVE_URL: ${{ (github.event.inputs.target_env == 'prod') && 'https://api.wsbill.tech/healthz' || 'https://staging.api.wsbill.tech/healthz' }}
           TRIGGERED_BY: ${{ github.actor }}
         run: |
           chmod +x deploy/scripts/notify-slack.sh

@@ -34,7 +34,12 @@ func main() {
 	httpAddr := getenv("HTTP_ADDR", ":8080")
 	appEnv := getenv("APP_ENV", "demo")
 	dbURL := os.Getenv("DATABASE_URL")
-	redisAddr := os.Getenv("REDIS_ADDR")
+	redisAddr := strings.TrimSpace(os.Getenv("REDIS_ADDR"))
+	redisPassword := os.Getenv("REDIS_PASSWORD")
+	redisUser := strings.TrimSpace(os.Getenv("REDIS_USER"))
+	if redisPassword != "" && redisUser == "" {
+		redisUser = "backend"
+	}
 	migrationsDir := getenv("MIGRATIONS_DIR", "db/migrations")
 	uploadDir := getenv("UPLOAD_DIR", "/tmp/water-smart-bill-uploads")
 	openAPIPath := getenv("OPENAPI_PATH", "api/openapi.yaml")
@@ -64,8 +69,18 @@ func main() {
 		Audience: os.Getenv("KEYCLOAK_AUDIENCE"),
 	})
 
-	bl := blacklist.NewStore(redisAddr)
-	sessReg := session.NewStore(redisAddr)
+	bl := blacklist.NewStoreWithOptions(blacklist.Options{
+		Addr:     redisAddr,
+		Username: redisUser,
+		Password: redisPassword,
+	})
+	defer bl.Close()
+	sessReg := session.NewStoreWithOptions(session.Options{
+		Addr:     redisAddr,
+		Username: redisUser,
+		Password: redisPassword,
+	})
+	defer sessReg.Close()
 	svc := services.NewWaterBillService(repo)
 	specBytes, _ := os.ReadFile(openAPIPath)
 
