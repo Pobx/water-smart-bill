@@ -1,5 +1,6 @@
 {
   "API_BASE_URL": "http://localhost:8080",
   "KEYCLOAK_ISSUER": "http://localhost:8081/realms/water-smart-bill",
-  "DEV_DEMO_TOKEN": "demo-jwt-role-tabwater_staff-local"
+  "DEV_DEMO_TOKEN": "demo-jwt-role-tabwater_staff-local",
+  "APP_ENV": "local"
 }

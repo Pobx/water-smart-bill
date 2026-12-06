@@ -2,12 +2,13 @@
 # Water Smart Bill — Release Flutter App (Android/iOS) to Firebase App Distribution via fastlane
 #
 # Usage:
-#   ./scripts/release.sh -e <local|prod> -p <android|ios|both> [-n "extra note"] [-g "qa,pm"] [--no-slack] [-y]
+#   ./scripts/release.sh -e <local|staging|prod> -p <android|ios|both> [-n "extra note"] [-g "qa,pm"] [--no-slack] [-y]
 #
 # Examples:
-#   ./scripts/release.sh -e local -p android --no-slack
-#   ./scripts/release.sh -e prod  -p android -n "Regression Sprint 12"
-#   ./scripts/release.sh -e prod  -p both -g "qa,pm"
+#   ./scripts/release.sh -e staging -p android --no-slack
+#   ./scripts/release.sh -e local   -p android --no-slack
+#   ./scripts/release.sh -e prod    -p android -n "Regression Sprint 12"
+#   ./scripts/release.sh -e prod    -p both -g "qa,pm"
 #   LOCAL_API_URL=https://api.ngrok.app LOCAL_KEYCLOAK_ISSUER=https://auth.ngrok.app/realms/water-smart-bill \
 #     ./scripts/release.sh -e local -p both
 
@@ -99,33 +100,39 @@ export BUNDLE_GEMFILE="$ROOT/Gemfile"
 
 # ---- Select or generate dart-define JSON ----
 if [[ "$ENVIRONMENT" == "prod" ]]; then
-  DEFINE_FILE="$APP/env/server.json"
-  if [[ ! -f "$DEFINE_FILE" ]]; then
-    PROD_API="${PROD_API_URL:-https://api.wsbill.tech}"
-    PROD_KC="${PROD_KEYCLOAK_ISSUER:-https://auth.wsbill.tech/realms/water-smart-bill}"
-    DEFINE_FILE="$(mktemp -t water-prod-define.XXXXXX).json"
+  if [[ "$APP_ENV_LABEL" == "prod" && -f "$APP/env/server.json" ]]; then
+    DEFINE_FILE="$APP/env/server.json"
+  else
+    if [[ "$APP_ENV_LABEL" == "staging" ]]; then
+      TARGET_API="${STAGING_API_URL:-${PROD_API_URL:-https://staging.api.wsbill.tech}}"
+      TARGET_KC="${STAGING_KEYCLOAK_ISSUER:-${PROD_KEYCLOAK_ISSUER:-https://staging.auth.wsbill.tech/realms/water-smart-bill}}"
+    else
+      TARGET_API="${PROD_API_URL:-https://api.wsbill.tech}"
+      TARGET_KC="${PROD_KEYCLOAK_ISSUER:-https://auth.wsbill.tech/realms/water-smart-bill}"
+    fi
+    DEFINE_FILE="$(mktemp -t "water-${APP_ENV_LABEL}-define.XXXXXX").json"
     trap 'rm -f "$DEFINE_FILE"' EXIT
     APP_SEMVER="$(awk '/^version:/{print $2; exit}' "$APP/pubspec.yaml" | cut -d'+' -f1)"
     APP_SEMVER="${APP_SEMVER:-1.1.1}"
     APP_BUILD="${BUILD_NUMBER:-1}"
-    jq -n --arg api "$PROD_API" --arg kc "$PROD_KC" --arg env "$APP_ENV_LABEL" --arg ver "$APP_SEMVER" --arg bld "$APP_BUILD" \
+    jq -n --arg api "$TARGET_API" --arg kc "$TARGET_KC" --arg env "$APP_ENV_LABEL" --arg ver "$APP_SEMVER" --arg bld "$APP_BUILD" \
       '{API_BASE_URL: $api, KEYCLOAK_ISSUER: $kc, DEV_DEMO_TOKEN: "", APP_ENV: $env, APP_VERSION: $ver, APP_BUILD_NUMBER: $bld}' > "$DEFINE_FILE"
-    echo "[INFO] Generated $APP_ENV_LABEL dart-define (API=$PROD_API, KC=$PROD_KC, v$APP_SEMVER+$APP_BUILD)"
+    echo "[INFO] Generated $APP_ENV_LABEL dart-define (API=$TARGET_API, KC=$TARGET_KC, v$APP_SEMVER+$APP_BUILD)"
   fi
   if ! jq -e '(.API_BASE_URL // "") | startswith("https://")' "$DEFINE_FILE" >/dev/null; then
-    echo "[ERR] Production build requires API_BASE_URL starting with https://" >&2
+    echo "[ERR] ${APP_ENV_LABEL} build requires API_BASE_URL starting with https://" >&2
     exit 1
   fi
   if ! jq -e '(.KEYCLOAK_ISSUER // "") | startswith("https://")' "$DEFINE_FILE" >/dev/null; then
-    echo "[ERR] Production build requires KEYCLOAK_ISSUER starting with https://" >&2
+    echo "[ERR] ${APP_ENV_LABEL} build requires KEYCLOAK_ISSUER starting with https://" >&2
     exit 1
   fi
   if ! jq -e '(.DEV_DEMO_TOKEN // "") == ""' "$DEFINE_FILE" >/dev/null; then
-    echo "[ERR] Production build MUST have empty DEV_DEMO_TOKEN." >&2
+    echo "[ERR] ${APP_ENV_LABEL} build MUST have empty DEV_DEMO_TOKEN." >&2
     exit 1
   fi
   if [[ -z "${CI:-}" && "$AUTO_YES" -eq 0 ]]; then
-    read -r -p "Release PROD build ($PLATFORM) to Firebase App Distribution? (y/N) " ans
+    read -r -p "Release ${APP_ENV_LABEL} build ($PLATFORM) to Firebase App Distribution? (y/N) " ans
     if [[ "$ans" != "y" && "$ans" != "Y" ]]; then
       echo "Aborted."
       exit 1

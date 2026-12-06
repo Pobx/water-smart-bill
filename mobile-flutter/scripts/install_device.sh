@@ -2,14 +2,14 @@
 # Water Smart Bill — Build & Install Flutter App Directly to Physical Android / iOS Device via USB
 #
 # Usage:
-#   ./scripts/install_device.sh -p <android|ios> [-e <local|prod>] [-d <device_id>] [-m <release|debug>] [--run]
+#   ./scripts/install_device.sh -p <android|ios> [-e <staging|local|prod>] [-d <device_id>] [-m <release|debug>] [--run]
 #
 # Examples:
-#   ./scripts/install_device.sh -p android -e local                # Release APK + adb reverse -> localhost:8080
-#   ./scripts/install_device.sh -p android -e local -m debug --run # Debug mode with hot reload
+#   ./scripts/install_device.sh -p android                         # Staging release APK -> USB device (default)
+#   ./scripts/install_device.sh -p android -e staging -m debug --run
+#   ./scripts/install_device.sh -p android -e local                # Local release APK + adb reverse -> localhost:8080
 #   ./scripts/install_device.sh -p android -e prod                 # Production release APK -> USB device
-#   ./scripts/install_device.sh -p ios -e local                    # Release iOS -> physical iPhone (LAN IP)
-#   ./scripts/install_device.sh -p ios -e prod -d 00008110-XXXX
+#   ./scripts/install_device.sh -p ios -e staging                  # Staging release iOS -> physical iPhone
 
 set -euo pipefail
 
@@ -22,7 +22,7 @@ usage() {
 }
 
 PLATFORM=""
-ENVIRONMENT="local"
+ENVIRONMENT="staging"
 DEVICE=""
 MODE="release"
 RUN=0
@@ -45,9 +45,15 @@ if [[ "$PLATFORM" != "android" && "$PLATFORM" != "ios" ]]; then
   exit 1
 fi
 
-if [[ "$ENVIRONMENT" != "local" && "$ENVIRONMENT" != "prod" ]]; then
-  echo "[ERR] -e/--env must be 'local' or 'prod' (got: '$ENVIRONMENT')." >&2
+if [[ "$ENVIRONMENT" != "local" && "$ENVIRONMENT" != "staging" && "$ENVIRONMENT" != "prod" ]]; then
+  echo "[ERR] -e/--env must be 'local', 'staging', or 'prod' (got: '$ENVIRONMENT')." >&2
   exit 1
+fi
+
+FLAVOR="$ENVIRONMENT"
+if [[ "$ENVIRONMENT" == "staging" ]]; then
+  # Reuse 'prod' Gradle flavor until dedicated staging flavor is added
+  FLAVOR="prod"
 fi
 
 if [[ "$MODE" != "release" && "$MODE" != "debug" ]]; then
@@ -119,7 +125,21 @@ lan_ip() {
 }
 
 # ---- Select or generate dart-define JSON ----
-if [[ "$ENVIRONMENT" == "prod" ]]; then
+if [[ "$ENVIRONMENT" == "staging" ]]; then
+  DEFINE_FILE="$APP/env/staging.json"
+  if [[ ! -f "$DEFINE_FILE" ]]; then
+    echo "[ERR] Missing $DEFINE_FILE." >&2
+    exit 1
+  fi
+  if ! jq -e '(.API_BASE_URL // "") | startswith("https://")' "$DEFINE_FILE" >/dev/null; then
+    echo "[ERR] Staging build requires API_BASE_URL starting with https://" >&2
+    exit 1
+  fi
+  if ! jq -e '(.DEV_DEMO_TOKEN // "") == ""' "$DEFINE_FILE" >/dev/null; then
+    echo "[ERR] Staging build MUST have empty DEV_DEMO_TOKEN." >&2
+    exit 1
+  fi
+elif [[ "$ENVIRONMENT" == "prod" ]]; then
   DEFINE_FILE="$APP/env/server.json"
   if [[ ! -f "$DEFINE_FILE" ]]; then
     echo "[ERR] Missing $DEFINE_FILE (copy from app/env/server.example.json)." >&2
@@ -165,7 +185,7 @@ fi
 
 flutter pub get
 
-COMMON_ARGS=(--flavor "$ENVIRONMENT" "--${MODE}" --dart-define-from-file="$DEFINE_FILE")
+COMMON_ARGS=(--flavor "$FLAVOR" "--${MODE}" --dart-define-from-file="$DEFINE_FILE")
 
 if [[ "$RUN" -eq 1 ]]; then
   exec flutter run -d "$DEVICE" "${COMMON_ARGS[@]}"
@@ -173,20 +193,20 @@ fi
 
 if [[ "$PLATFORM" == "android" ]]; then
   flutter build apk "${COMMON_ARGS[@]}"
-  APK="build/app/outputs/flutter-apk/app-${ENVIRONMENT}-${MODE}.apk"
+  APK="build/app/outputs/flutter-apk/app-${FLAVOR}-${MODE}.apk"
   adb -s "$DEVICE" install -r "$APK"
   PKG="th.go.watersmartbill.app"
-  if [[ "$ENVIRONMENT" == "local" ]]; then
+  if [[ "$FLAVOR" == "local" ]]; then
     PKG="${PKG}.local"
   fi
   adb -s "$DEVICE" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  echo "✅ Installed & launched ${PKG} on ${DEVICE}"
+  echo "✅ Installed & launched ${PKG} (${ENVIRONMENT}) on ${DEVICE}"
 else
   if [[ ! -d "$APP/ios/Runner.xcworkspace" ]]; then
     echo "[ERR] iOS project not initialized yet. Run: cd mobile-flutter/app && flutter create --platforms=ios --org th.go.watersmartbill ." >&2
     exit 1
   fi
   flutter build ios "${COMMON_ARGS[@]}"
-  flutter install -d "$DEVICE" "--${MODE}" --flavor "$ENVIRONMENT"
+  flutter install -d "$DEVICE" "--${MODE}" --flavor "$FLAVOR"
   echo "✅ Installed iOS (${ENVIRONMENT}/${MODE}) on ${DEVICE}"
 fi

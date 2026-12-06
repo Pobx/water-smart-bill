@@ -2,6 +2,7 @@
 # Water Smart Bill — Build Flutter Android Release App (APK / AAB) for Local or Server
 #
 # Usage:
+#   ./build-mobile-release.sh staging [options]
 #   ./build-mobile-release.sh local-usb [options]
 #   ./build-mobile-release.sh local-emulator [options]
 #   ./build-mobile-release.sh server <API_BASE_URL> <KEYCLOAK_ISSUER> [options]
@@ -44,7 +45,7 @@ KEYCLOAK_ISSUER=""
 ENV_FILE=""
 
 case "$TARGET" in
-  local-usb|local-emulator)
+  staging|local-usb|local-emulator)
     ;;
   server)
     if [ $# -lt 2 ]; then
@@ -130,6 +131,11 @@ DART_DEFINES=()
 FLAVOR="prod"
 
 case "$TARGET" in
+  staging)
+    FLAVOR="prod"
+    echo "[*] Target: staging (https://staging.api.wsbill.tech)"
+    DART_DEFINES+=(--dart-define-from-file=env/staging.json)
+    ;;
   local-usb)
     FLAVOR="local"
     echo "[*] Target: local-usb (adb reverse -> http://localhost:8080)"
