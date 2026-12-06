@@ -3,7 +3,12 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o /out/water-smart-bill-api ./cmd/api
+ARG APP_VERSION=1.1.0
+ARG APP_COMMIT=dev
+ARG APP_BUILD_TIME=""
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -ldflags="-s -w -X main.appVersion=${APP_VERSION} -X main.appCommit=${APP_COMMIT} -X main.appBuildTime=${APP_BUILD_TIME}" \
+    -o /out/water-smart-bill-api ./cmd/api
 
 FROM alpine:3.20
 WORKDIR /app

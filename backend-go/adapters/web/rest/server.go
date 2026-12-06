@@ -18,6 +18,9 @@ import (
 
 type ServerConfig struct {
 	AppEnv           string
+	AppVersion       string
+	AppCommit        string
+	AppBuildTime     string
 	Verifier         ports.TokenVerifierInterface
 	Blacklist        ports.TokenBlacklistInterface
 	SessionRegistry  ports.SessionRegistryInterface
@@ -50,9 +53,32 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	_ = os.MkdirAll(filepath.Join(uploadDir, "incidents"), 0o755)
 	e.Static("/uploads", uploadDir)
 
-	// Health & Readiness
+	appVersion := strings.TrimSpace(cfg.AppVersion)
+	if appVersion == "" {
+		appVersion = "1.1.0"
+	}
+	appCommit := strings.TrimSpace(cfg.AppCommit)
+	if appCommit == "" {
+		appCommit = "dev"
+	}
+	appBuildTime := strings.TrimSpace(cfg.AppBuildTime)
+
+	// Health, Readiness & Version (safe public metadata only — no internal runtime/DB info)
 	e.GET("/healthz", func(c echo.Context) error {
-		return c.JSON(http.StatusOK, map[string]string{"status": "ok", "env": cfg.AppEnv})
+		return c.JSON(http.StatusOK, map[string]string{
+			"status":  "ok",
+			"env":     cfg.AppEnv,
+			"version": appVersion,
+			"commit":  appCommit,
+		})
+	})
+	e.GET("/version", func(c echo.Context) error {
+		return c.JSON(http.StatusOK, map[string]string{
+			"service":    "water-smart-bill-api",
+			"version":    appVersion,
+			"commit":     appCommit,
+			"build_time": appBuildTime,
+		})
 	})
 	e.GET("/readyz", func(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]string{"status": "ready"})

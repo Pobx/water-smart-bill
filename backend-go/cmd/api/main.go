@@ -17,6 +17,12 @@ import (
 	"github.com/pobx/water-smart-bill/backend-go/application/services"
 )
 
+var (
+	appVersion   = "1.1.0"
+	appCommit    = "dev"
+	appBuildTime = ""
+)
+
 func getenv(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
@@ -65,6 +71,9 @@ func main() {
 
 	srv := rest.NewServer(rest.ServerConfig{
 		AppEnv:           appEnv,
+		AppVersion:       appVersion,
+		AppCommit:        appCommit,
+		AppBuildTime:     appBuildTime,
 		Verifier:         verifier,
 		Blacklist:        bl,
 		SessionRegistry:  sessReg,
