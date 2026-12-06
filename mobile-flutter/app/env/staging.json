@@ -1,0 +1,6 @@
+{
+  "API_BASE_URL": "https://staging.api.wsbill.tech",
+  "KEYCLOAK_ISSUER": "https://staging.auth.wsbill.tech/realms/water-smart-bill",
+  "DEV_DEMO_TOKEN": "",
+  "APP_ENV": "staging"
+}
