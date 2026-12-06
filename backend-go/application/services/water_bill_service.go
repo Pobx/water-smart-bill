@@ -258,6 +258,37 @@ func (s *WaterBillService) GetOfflineBundle(ctx context.Context, claims applicat
 	if err != nil {
 		return application.OfflineBundle{}, err
 	}
+	// Attach unpaid arrears per meter for offline receipt printing (prior unpaid invoices).
+	if invoices, invErr := s.ListInvoices(ctx, claims, "", nil); invErr == nil {
+		var activePeriodID int64
+		for _, p := range periods {
+			if strings.EqualFold(p.Status, "active") {
+				activePeriodID = p.ID
+				break
+			}
+		}
+		arrearsByMeter := make(map[int64][]application.MeterArrear)
+		for _, inv := range invoices {
+			st := strings.ToLower(strings.TrimSpace(inv.Status))
+			if st != "invoice" && st != "owe" {
+				continue
+			}
+			if activePeriodID > 0 && inv.PeriodID == activePeriodID {
+				continue
+			}
+			arrearsByMeter[inv.MeterID] = append(arrearsByMeter[inv.MeterID], application.MeterArrear{
+				InvoiceID:  inv.ID,
+				InvoiceNo:  inv.InvoiceNo,
+				PeriodName: inv.PeriodName,
+				TotalPaid:  inv.TotalPaid,
+			})
+		}
+		for i := range meters {
+			if list := arrearsByMeter[meters[i].MeterID]; len(list) > 0 {
+				meters[i].Arrears = list
+			}
+		}
+	}
 	return application.OfflineBundle{
 		Organization: org,
 		Periods:      periods,

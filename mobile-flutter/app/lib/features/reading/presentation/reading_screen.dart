@@ -175,11 +175,70 @@ class _ReadingScreenState extends ConsumerState<ReadingScreen> {
                   state is ReadingSaving && !state.enqueuePrint,
               isSavingAndPrinting:
                   state is ReadingSaving && state.enqueuePrint,
-              onSaveOnly: () => controller.save(enqueuePrint: false),
-              onSaveAndPrint: () => controller.save(enqueuePrint: true),
+              onSaveOnly: () => _confirmAndSave(
+                context,
+                editing,
+                controller,
+                enqueuePrint: false,
+              ),
+              onSaveAndPrint: () => _confirmAndSave(
+                context,
+                editing,
+                controller,
+                enqueuePrint: true,
+              ),
             ),
       ),
     );
+  }
+
+  Future<void> _confirmAndSave(
+    BuildContext context,
+    ReadingEditing editing,
+    ReadingFormController controller, {
+    required bool enqueuePrint,
+  }) async {
+    final meter = editing.context.meter;
+    final lastStr = ReadingValidator.formatMeterNumber(
+      editing.context.effectiveLastMeter,
+    );
+    final breakdown = editing.breakdown;
+    final unitsText = breakdown != null
+        ? '${ReadingValidator.formatMeterNumber(breakdown.unitsUsed)} หน่วย'
+        : '-';
+    final totalText = breakdown != null
+        ? '${breakdown.totalPayable.toStringAsFixed(2)} บาท'
+        : '-';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(
+          enqueuePrint
+              ? 'ยืนยันการบันทึกและพิมพ์ใบแจ้งหนี้'
+              : 'ยืนยันการบันทึกเลขมิเตอร์',
+        ),
+        content: Text(
+          'บ้านเลขที่ ${meter.houseNo} (${meter.homeownerName})\n'
+          'มิเตอร์: $lastStr → ${editing.inputText}\n'
+          'ปริมาณใช้น้ำ: $unitsText\n'
+          'ยอดรวม: $totalText',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('ยกเลิก'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('ยืนยันบันทึก'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await controller.save(enqueuePrint: enqueuePrint);
+    }
   }
 }
 

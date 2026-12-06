@@ -24,6 +24,18 @@ abstract final class AppConfig {
     defaultValue: '',
   );
 
+  /// Semantic version (SemVer 2.0.0) injected at release build time.
+  static const String appVersion = String.fromEnvironment(
+    'APP_VERSION',
+    defaultValue: '1.1.0',
+  );
+
+  /// CI build number injected at release build time.
+  static const String appBuildNumber = String.fromEnvironment(
+    'APP_BUILD_NUMBER',
+    defaultValue: '',
+  );
+
   /// Whether HTTP (cleartext) OIDC discovery/token requests are allowed
   /// (only true when `KEYCLOAK_ISSUER` explicitly uses `http://`).
   static bool get allowInsecureOidc => keycloakIssuer.startsWith('http://');

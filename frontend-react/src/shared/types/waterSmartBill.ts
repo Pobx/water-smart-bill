@@ -1,3 +1,5 @@
+export type QrPaymentMode = 'none' | 'promptpay_tag30' | 'promptpay_tag29' | 'bot_bill_payment'
+
 export interface OrganizationInfo {
   org_code: string
   org_name: string
@@ -8,6 +10,12 @@ export interface OrganizationInfo {
   phone: string
   dept_name: string
   vat: number
+  org_logo_img?: string
+  qr_payment_mode?: QrPaymentMode
+  qr_biller_id?: string
+  qr_promptpay_id?: string
+  qr_merchant_name?: string
+  payment_due_days?: number
 }
 
 export interface VillageZone {

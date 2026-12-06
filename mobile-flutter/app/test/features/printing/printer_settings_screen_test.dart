@@ -130,28 +130,27 @@ void main() {
         await tester.tap(find.text('80mm'));
         await tester.pumpAndSettle();
 
-        // Change Thai print mode to ข้อความ (CP874 text mode)
-        await tester.ensureVisible(find.text('ข้อความ'));
-        await tester.tap(find.text('ข้อความ'));
-        await tester.pumpAndSettle();
+        // Thai print mode selector is hidden and locked to Raster mode (ภาพ)
+        expect(find.text('โหมดพิมพ์ภาษาไทย'), findsNothing);
+        expect(find.text('ข้อความ'), findsNothing);
 
-        // Verify persisted in Drift PrinterProfiles
+        // Verify persisted in Drift PrinterProfiles with locked raster mode
         final saved = await (db.select(db.printerProfiles)
               ..where((p) => p.deviceId.equals('AA:BB:CC:DD:EE:01')))
             .getSingleOrNull();
         expect(saved, isNotNull);
         expect(saved!.paperMm, 80);
-        expect(saved.rendererMode, 'text');
+        expect(saved.rendererMode, 'raster');
 
-        // Run Thai capability test via ทดสอบพิมพ์ button
+        // Run Thai capability test via ทดสอบพิมพ์ button (emits GS v 0 raster command)
         await tester.ensureVisible(find.text('ทดสอบพิมพ์'));
         await tester.tap(find.text('ทดสอบพิมพ์'));
         await tester.pumpAndSettle();
 
-        final expectedThai = Cp874TextRenderer.encodeCp874(
-          kThaiCapabilityTestText,
-        );
-        expect(_containsBytes(transport.writtenBytes, expectedThai), isTrue);
+        expect(_containsBytes(transport.writtenBytes, const [0x1D, 0x76, 0x30, 0x00]), isTrue);
+
+        // Verify SemVer footer is displayed
+        expect(find.byKey(const Key('app_version_footer')), findsOneWidget);
 
         // Verify lastTestMs was persisted in Drift
         final afterTest = await (db.select(db.printerProfiles)

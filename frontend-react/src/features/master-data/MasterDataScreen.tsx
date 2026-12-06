@@ -1,6 +1,15 @@
+import { useState, type FormEvent } from 'react'
 import { resolveAvatarUrl } from '@/features/billing/utils/waterBillCalculator'
-import { SearchableSelect } from '@/shared/ui'
+import { ConfirmDialog, NumericInput, SearchableSelect } from '@/shared/ui'
+import type { QrPaymentMode } from '@/shared/types/waterSmartBill'
 import type { useMasterData } from './useMasterData'
+
+const QR_MODE_OPTIONS: { value: QrPaymentMode; label: string }[] = [
+  { value: 'none', label: 'ปิดใช้งาน (ไม่แสดง QR บนใบเสร็จ)' },
+  { value: 'promptpay_tag30', label: 'PromptPay Bill Payment (Tag 30 — แนะนำสำหรับ อบต.)' },
+  { value: 'promptpay_tag29', label: 'PromptPay ทั่วไป (Tag 29 — เบอร์โทร / Tax ID)' },
+  { value: 'bot_bill_payment', label: 'Cross-Bank Bill Payment (รูปแบบ PIOS |BillerID)' },
+]
 
 const PREFIX_OPTIONS = [
   { value: 'นาย', label: 'นาย' },
@@ -37,6 +46,31 @@ export function MasterDataScreen({
   handleAddVillage,
   handleAddHomeowner,
 }: MasterDataScreenProps) {
+  const [pendingAction, setPendingAction] = useState<'village' | 'homeowner' | null>(null)
+  const qrMode: QrPaymentMode = orgInfo.qr_payment_mode ?? 'none'
+
+  function requestAddVillage(e: FormEvent) {
+    e.preventDefault()
+    if (!newZoneName.trim()) return
+    setPendingAction('village')
+  }
+
+  function requestAddHomeowner(e: FormEvent) {
+    e.preventDefault()
+    if (!firstName.trim() || !houseNo.trim()) return
+    setPendingAction('homeowner')
+  }
+
+  function confirmPendingAction() {
+    const fakeEvent = { preventDefault() {} } as FormEvent
+    if (pendingAction === 'village') {
+      handleAddVillage(fakeEvent)
+    } else if (pendingAction === 'homeowner') {
+      handleAddHomeowner(fakeEvent)
+    }
+    setPendingAction(null)
+  }
+
   return (
     <div className="space-y-6">
       <div className="grid gap-6 lg:grid-cols-12">
@@ -88,10 +122,96 @@ export function MasterDataScreen({
                 />
               </div>
             </div>
+
+            {/* ตั้งค่า QR Code Payment สำหรับใบเสร็จ */}
+            <div className="mt-3 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <div className="text-xs font-bold text-slate-800">
+                ตั้งค่า QR Code Payment บนใบแจ้งหนี้ (ถ้าปิดไว้จะไม่แสดง QR)
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">รูปแบบ QR ชำระเงิน</label>
+                <select
+                  aria-label="รูปแบบ QR ชำระเงิน"
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  value={qrMode}
+                  onChange={(e) =>
+                    setOrgInfo({ ...orgInfo, qr_payment_mode: e.target.value as QrPaymentMode })
+                  }
+                >
+                  {QR_MODE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {(qrMode === 'promptpay_tag30' || qrMode === 'bot_bill_payment') && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    Biller ID (15 หลัก: เลขผู้เสียภาษี 13 หลัก + Suffix 2 หลัก)
+                  </label>
+                  <input
+                    aria-label="Biller ID"
+                    placeholder="เช่น 099400035262000"
+                    maxLength={15}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    value={orgInfo.qr_biller_id ?? ''}
+                    onChange={(e) =>
+                      setOrgInfo({ ...orgInfo, qr_biller_id: e.target.value.replace(/\D/g, '') })
+                    }
+                  />
+                </div>
+              )}
+              {qrMode === 'promptpay_tag29' && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    PromptPay ID (เบอร์โทร 10 หลัก / Tax ID 13 หลัก)
+                  </label>
+                  <input
+                    aria-label="PromptPay ID"
+                    placeholder="เช่น 0812345678"
+                    maxLength={15}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    value={orgInfo.qr_promptpay_id ?? ''}
+                    onChange={(e) =>
+                      setOrgInfo({ ...orgInfo, qr_promptpay_id: e.target.value.replace(/\D/g, '') })
+                    }
+                  />
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    กำหนดชำระ (วันหลังจด)
+                  </label>
+                  <NumericInput
+                    aria-label="กำหนดชำระ"
+                    decimalScale={0}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    value={orgInfo.payment_due_days ?? 15}
+                    onValueChange={(raw) =>
+                      setOrgInfo({ ...orgInfo, payment_due_days: raw === '' ? 15 : Number(raw) })
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    URL โลโก้ อบต. (ว่าง = ไม่พิมพ์โลโก้)
+                  </label>
+                  <input
+                    aria-label="URL โลโก้ อบต."
+                    placeholder="/uploads/logo.png"
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    value={orgInfo.org_logo_img ?? ''}
+                    onChange={(e) => setOrgInfo({ ...orgInfo, org_logo_img: e.target.value })}
+                  />
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* เพิ่มหมู่บ้าน (Zones / Subzones) */}
-          <form onSubmit={handleAddVillage} className="mt-5 border-t border-slate-100 pt-4">
+          <form onSubmit={requestAddVillage} className="mt-5 border-t border-slate-100 pt-4">
             <h3 className="mb-2 text-sm font-bold text-slate-900">จัดการหมู่บ้าน (Zones) & สายจดมิเตอร์</h3>
             <div className="grid grid-cols-3 gap-2">
               <input
@@ -145,7 +265,7 @@ export function MasterDataScreen({
             </div>
           </div>
 
-          <form onSubmit={handleAddHomeowner} className="grid gap-3 sm:grid-cols-3">
+          <form onSubmit={requestAddHomeowner} className="grid gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">คำนำหน้า</label>
               <SearchableSelect
@@ -322,6 +442,19 @@ export function MasterDataScreen({
           </div>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        title={pendingAction === 'village' ? 'ยืนยันการบันทึกหมู่บ้าน' : 'ยืนยันการบันทึกเจ้าของบ้าน'}
+        description={
+          pendingAction === 'village'
+            ? `ต้องการเพิ่มหมู่บ้าน "${newZoneName}" (${newSubzoneName || 'สายจดเริ่มต้น'}) ใช่หรือไม่?`
+            : `ต้องการบันทึกข้อมูลเจ้าของบ้าน "${prefix}${firstName} ${lastName}" บ้านเลขที่ ${houseNo} ใช่หรือไม่?`
+        }
+        confirmLabel="ยืนยันบันทึก"
+        onConfirm={confirmPendingAction}
+        onCancel={() => setPendingAction(null)}
+      />
     </div>
   )
 }

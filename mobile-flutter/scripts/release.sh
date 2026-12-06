@@ -99,9 +99,12 @@ if [[ "$ENVIRONMENT" == "prod" ]]; then
     PROD_KC="${PROD_KEYCLOAK_ISSUER:-https://auth.wsbill.tech/realms/water-smart-bill}"
     DEFINE_FILE="$(mktemp -t water-prod-define.XXXXXX).json"
     trap 'rm -f "$DEFINE_FILE"' EXIT
-    jq -n --arg api "$PROD_API" --arg kc "$PROD_KC" \
-      '{API_BASE_URL: $api, KEYCLOAK_ISSUER: $kc, DEV_DEMO_TOKEN: ""}' > "$DEFINE_FILE"
-    echo "[INFO] Generated prod dart-define (API=$PROD_API, KC=$PROD_KC)"
+    APP_SEMVER="$(awk '/^version:/{print $2; exit}' "$APP/pubspec.yaml" | cut -d'+' -f1)"
+    APP_SEMVER="${APP_SEMVER:-1.1.0}"
+    APP_BUILD="${BUILD_NUMBER:-1}"
+    jq -n --arg api "$PROD_API" --arg kc "$PROD_KC" --arg ver "$APP_SEMVER" --arg bld "$APP_BUILD" \
+      '{API_BASE_URL: $api, KEYCLOAK_ISSUER: $kc, DEV_DEMO_TOKEN: "", APP_VERSION: $ver, APP_BUILD_NUMBER: $bld}' > "$DEFINE_FILE"
+    echo "[INFO] Generated prod dart-define (API=$PROD_API, KC=$PROD_KC, v$APP_SEMVER+$APP_BUILD)"
   fi
   if ! jq -e '(.API_BASE_URL // "") | startswith("https://")' "$DEFINE_FILE" >/dev/null; then
     echo "[ERR] Production build requires API_BASE_URL starting with https://" >&2

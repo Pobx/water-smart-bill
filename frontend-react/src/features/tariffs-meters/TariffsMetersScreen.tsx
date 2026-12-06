@@ -1,4 +1,5 @@
-import { NumericInput, SearchableSelect } from '@/shared/ui'
+import { useState, type FormEvent } from 'react'
+import { ConfirmDialog, NumericInput, SearchableSelect } from '@/shared/ui'
 import type { Homeowner } from '@/shared/types/waterSmartBill'
 import type { useTariffsMeters } from './useTariffsMeters'
 import { TierEditor } from './TierEditor'
@@ -29,6 +30,29 @@ export function TariffsMetersScreen({
   handleRegisterMeter,
   handleCreatePeriod,
 }: TariffsMetersScreenProps) {
+  const [confirmAction, setConfirmAction] = useState<'period' | 'meter' | null>(null)
+
+  function requestCreatePeriod() {
+    if (!newPeriodName.trim()) return
+    setConfirmAction('period')
+  }
+
+  function requestRegisterMeter(e: FormEvent) {
+    e.preventDefault()
+    if (!newMeterNumber.trim()) return
+    setConfirmAction('meter')
+  }
+
+  function handleConfirmAction() {
+    const fakeEvent = { preventDefault() {} } as FormEvent
+    if (confirmAction === 'period') {
+      handleCreatePeriod()
+    } else if (confirmAction === 'meter') {
+      handleRegisterMeter(fakeEvent)
+    }
+    setConfirmAction(null)
+  }
+
   return (
     <div className="grid gap-6 lg:grid-cols-12">
       {/* ตารางอัตราค่าน้ำขั้นบันได */}
@@ -62,7 +86,7 @@ export function TariffsMetersScreen({
             />
             <button
               type="button"
-              onClick={handleCreatePeriod}
+              onClick={requestCreatePeriod}
               className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white"
             >
               + เปิดงวดบิล
@@ -76,7 +100,7 @@ export function TariffsMetersScreen({
         <h2 className="text-base font-bold text-slate-900">บันทึกทะเบียนมิเตอร์น้ำประปา (Water Meters)</h2>
         <p className="mb-4 text-xs text-slate-500">ตาราง tw_meter_infos ผูกกับบ้านเลขที่และเจ้าของบ้าน</p>
 
-        <form onSubmit={handleRegisterMeter} className="grid grid-cols-3 gap-2.5">
+        <form onSubmit={requestRegisterMeter} className="grid grid-cols-3 gap-2.5">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600">เจ้าของบ้าน</label>
             <SearchableSelect
@@ -169,6 +193,19 @@ export function TariffsMetersScreen({
           ))}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        title={confirmAction === 'period' ? 'ยืนยันการเปิดงวดบิลใหม่' : 'ยืนยันการบันทึกทะเบียนมิเตอร์'}
+        description={
+          confirmAction === 'period'
+            ? `ต้องการเปิดงวดบิลประจำเดือน "${newPeriodName}" ใช่หรือไม่?`
+            : `ต้องการขึ้นทะเบียนมิเตอร์เลขที่ "${newMeterNumber}" (เลขตั้งต้น ${newMeterInitialReading || 0} m³) ใช่หรือไม่?`
+        }
+        confirmLabel="ยืนยันบันทึก"
+        onConfirm={handleConfirmAction}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   )
 }

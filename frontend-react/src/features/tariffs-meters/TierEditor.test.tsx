@@ -104,10 +104,14 @@ describe('TierEditor', () => {
     fireEvent.change(screen.getByLabelText('ภาษีมูลค่าเพิ่ม VAT'), { target: { value: '8' } })
     fireEvent.change(screen.getByLabelText('ค่ารักษามาตรวัดน้ำ'), { target: { value: '15' } })
     fireEvent.click(screen.getByLabelText('ลบ Tier 2'))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันการลบ' }))
 
     expect(screen.queryByLabelText('หน่วยเริ่มต้น Tier 2')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /บันทึก/ }))
+    fireEvent.click(screen.getByRole('button', { name: /บันทึกอัตราค่าน้ำ/ }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'ยืนยันบันทึก' }))
 
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledWith({

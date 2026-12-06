@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 /// Transport mechanism for a Bluetooth thermal printer.
 enum TransportKind {
   spp,
@@ -162,16 +164,42 @@ class PrinterProfile {
       );
 }
 
+/// Previous unpaid invoice line rendered under "รายการค้างชำระเดิม" on receipts.
+class ReceiptArrearLine {
+  const ReceiptArrearLine({
+    required this.periodLabel,
+    required this.amount,
+  });
+
+  final String periodLabel;
+  final double amount;
+
+  Map<String, dynamic> toJson() => {
+        'period_label': periodLabel,
+        'amount': amount,
+      };
+
+  factory ReceiptArrearLine.fromJson(Map<String, dynamic> json) {
+    return ReceiptArrearLine(
+      periodLabel: json['period_label'] as String? ?? '',
+      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
 /// Immutable receipt data snapshot used for both initial printing and reprints.
 class ReceiptSnapshot {
   const ReceiptSnapshot({
     required this.readingId,
     required this.orgName,
+    this.orgDeptName = '',
     this.orgAddress = '',
     this.orgPhone = '',
+    this.orgLogoBytes,
     required this.invoiceNo,
     required this.periodName,
     required this.homeownerName,
+    this.customerCode = '',
     required this.houseNo,
     required this.meterNumber,
     required this.lastMeter,
@@ -182,6 +210,9 @@ class ReceiptSnapshot {
     required this.vatAmount,
     required this.totalPaid,
     required this.recordedAt,
+    this.dueDate,
+    this.arrears = const [],
+    this.qrPayload,
     this.recordedBy = '',
     this.liffUrl,
     this.isCopy = false,
@@ -190,11 +221,14 @@ class ReceiptSnapshot {
 
   final String readingId;
   final String orgName;
+  final String orgDeptName;
   final String orgAddress;
   final String orgPhone;
+  final Uint8List? orgLogoBytes;
   final String invoiceNo;
   final String periodName;
   final String homeownerName;
+  final String customerCode;
   final String houseNo;
   final String meterNumber;
   final double lastMeter;
@@ -205,10 +239,18 @@ class ReceiptSnapshot {
   final double vatAmount;
   final double totalPaid;
   final DateTime recordedAt;
+  final DateTime? dueDate;
+  final List<ReceiptArrearLine> arrears;
+  final String? qrPayload;
   final String recordedBy;
   final String? liffUrl;
   final bool isCopy;
   final List<String> extraLines;
+
+  double get arrearsTotal =>
+      arrears.fold<double>(0.0, (sum, item) => sum + item.amount);
+
+  double get grandTotal => totalPaid + arrearsTotal;
 
   ReceiptSnapshot copyWith({
     String? readingId,

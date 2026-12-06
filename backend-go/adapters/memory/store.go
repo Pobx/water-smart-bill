@@ -314,6 +314,22 @@ func (s *Store) UpsertOrganization(_ context.Context, _ int64, cmd application.U
 	if cmd.DeptName != "" {
 		s.org.DeptName = cmd.DeptName
 	}
+	if cmd.LogoImg != "" {
+		s.org.LogoImg = strings.TrimSpace(cmd.LogoImg)
+	}
+	mode := strings.ToLower(strings.TrimSpace(cmd.QrPaymentMode))
+	if mode == "" {
+		mode = "none"
+	}
+	s.org.QrPaymentMode = mode
+	s.org.QrBillerID = strings.TrimSpace(cmd.QrBillerID)
+	s.org.QrPromptpayID = strings.TrimSpace(cmd.QrPromptpayID)
+	s.org.QrMerchantName = strings.TrimSpace(cmd.QrMerchantName)
+	if cmd.PaymentDueDays > 0 {
+		s.org.PaymentDueDays = cmd.PaymentDueDays
+	} else if s.org.PaymentDueDays <= 0 {
+		s.org.PaymentDueDays = 15
+	}
 	if cmd.HeadName != "" {
 		s.org.HeadName = cmd.HeadName
 	}

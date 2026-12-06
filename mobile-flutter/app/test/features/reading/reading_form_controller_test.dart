@@ -644,8 +644,12 @@ void main() {
       expect(find.text('135'), findsOneWidget);
       expect(find.textContaining('101.65'), findsWidgets);
 
-      // Tap บันทึก & พิมพ์
+      // Tap บันทึก & พิมพ์ -> Confirmation dialog appears first
       await tester.tap(find.text('บันทึก & พิมพ์'));
+      await tester.pumpAndSettle();
+      expect(find.text('ยืนยันการบันทึกและพิมพ์ใบแจ้งหนี้'), findsOneWidget);
+
+      await tester.tap(find.text('ยืนยันบันทึก'));
       await tester.pumpAndSettle();
 
       // ReadingSavedSheet is shown

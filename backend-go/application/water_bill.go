@@ -49,6 +49,11 @@ type Organization struct {
 	CutMeterThreshold int     `json:"cutmeter_count"`
 	OverdueThreshold  int     `json:"overdue_threshold"`
 	VatRate           float64 `json:"vat"`
+	QrPaymentMode     string  `json:"qr_payment_mode"`
+	QrBillerID        string  `json:"qr_biller_id"`
+	QrPromptpayID     string  `json:"qr_promptpay_id"`
+	QrMerchantName    string  `json:"qr_merchant_name"`
+	PaymentDueDays    int     `json:"payment_due_days"`
 }
 
 type UpsertOrganizationCommand struct {
@@ -68,11 +73,38 @@ type UpsertOrganizationCommand struct {
 	MeterPrefix      string  `json:"meternumbercode"`
 	OverdueThreshold int     `json:"overdue_threshold"`
 	VatRate          float64 `json:"vat"`
+	QrPaymentMode    string  `json:"qr_payment_mode"`
+	QrBillerID       string  `json:"qr_biller_id"`
+	QrPromptpayID    string  `json:"qr_promptpay_id"`
+	QrMerchantName   string  `json:"qr_merchant_name"`
+	PaymentDueDays   int     `json:"payment_due_days"`
 }
+
+var digitsOnlyRegex = regexp.MustCompile(`^\d+$`)
 
 func (cmd UpsertOrganizationCommand) IsValid() (bool, error) {
 	if strings.TrimSpace(cmd.Code) == "" || strings.TrimSpace(cmd.Name) == "" {
 		return false, ErrBadRequest
+	}
+	mode := strings.ToLower(strings.TrimSpace(cmd.QrPaymentMode))
+	switch mode {
+	case "", "none":
+		// QR payment disabled
+	case "promptpay_tag30", "bot_bill_payment":
+		biller := strings.TrimSpace(cmd.QrBillerID)
+		if len(biller) != 15 || !digitsOnlyRegex.MatchString(biller) {
+			return false, fmt.Errorf("%w: qr_biller_id must be 15 digits (13-digit tax ID + 2-digit suffix)", ErrBadRequest)
+		}
+	case "promptpay_tag29":
+		pp := strings.TrimSpace(cmd.QrPromptpayID)
+		if !digitsOnlyRegex.MatchString(pp) || !(len(pp) == 10 || len(pp) == 13 || len(pp) == 15) {
+			return false, fmt.Errorf("%w: qr_promptpay_id must be 10, 13, or 15 digits", ErrBadRequest)
+		}
+	default:
+		return false, fmt.Errorf("%w: unsupported qr_payment_mode %q", ErrBadRequest, cmd.QrPaymentMode)
+	}
+	if cmd.PaymentDueDays < 0 || cmd.PaymentDueDays > 90 {
+		return false, fmt.Errorf("%w: payment_due_days must be between 1 and 90", ErrBadRequest)
 	}
 	return true, nil
 }
@@ -391,8 +423,16 @@ type WaterMeter struct {
 	OweCount           int     `json:"owe_count"`
 	CutMeter           string  `json:"cutmeter"`
 	DebtNoticeID       *string `json:"debt_notice_id,omitempty"`
-	LastMeterRecording float64 `json:"last_meter_recording"`
-	RouteID            *int64  `json:"route_id,omitempty"`
+	LastMeterRecording float64       `json:"last_meter_recording"`
+	RouteID            *int64        `json:"route_id,omitempty"`
+	Arrears            []MeterArrear `json:"arrears,omitempty"`
+}
+
+type MeterArrear struct {
+	InvoiceID  int64   `json:"invoice_id"`
+	InvoiceNo  string  `json:"inv_no"`
+	PeriodName string  `json:"period_name"`
+	TotalPaid  float64 `json:"totalpaid"`
 }
 
 type MeterReadingFilter struct {
