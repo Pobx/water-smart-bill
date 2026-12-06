@@ -251,3 +251,35 @@ func TestKeycloakRealmConfigsAllowAdminOrgIDAttributeAndStaffMeterAccess(t *test
 	}
 }
 
+func TestHealthzAndVersionEndpointsExposeSemVer(t *testing.T) {
+	srv := rest.NewServer(rest.ServerConfig{
+		AppEnv:       "production",
+		AppVersion:   "1.1.0",
+		AppCommit:    "e5721d1",
+		AppBuildTime: "2026-12-06T06:00:00Z",
+		Verifier:     &stubVerifier{},
+		Blacklist:    blacklist.NewStore(""),
+		WaterService: services.NewWaterBillService(memory.NewStore()),
+	})
+
+	for _, tc := range []struct {
+		path string
+		want []string
+	}{
+		{path: "/healthz", want: []string{`"status":"ok"`, `"version":"1.1.0"`, `"commit":"e5721d1"`}},
+		{path: "/version", want: []string{`"service":"water-smart-bill-api"`, `"version":"1.1.0"`, `"commit":"e5721d1"`}},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s returned %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
+		for _, needle := range tc.want {
+			if !strings.Contains(rec.Body.String(), needle) {
+				t.Fatalf("%s missing %s in %s", tc.path, needle, rec.Body.String())
+			}
+		}
+	}
+}
+

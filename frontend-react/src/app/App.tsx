@@ -9,6 +9,7 @@ import { DebtNoticeListScreen } from '@/features/debt-management'
 import { DailyCollectionReport } from '@/features/reports'
 import { IncidentDashboard } from '@/features/incidents'
 import { SearchableSelect } from '@/shared/ui'
+import { getWebVersionLabel } from '@/shared/config/appVersion'
 
 export type TabKey = 'master' | 'tariffs' | 'reader' | 'cashier' | 'liff' | 'debt' | 'reports' | 'incidents'
 
@@ -384,6 +385,13 @@ export function App() {
             <IncidentDashboard token={auth.jwtToken} />
           )}
         </main>
+
+        <footer
+          data-testid="web-version-footer"
+          className="border-t border-slate-200/80 bg-white/70 px-6 py-3 text-center text-xs text-slate-400"
+        >
+          {getWebVersionLabel()}
+        </footer>
       </div>
     </div>
   )

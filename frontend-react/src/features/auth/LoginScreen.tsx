@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { getWebVersionLabel } from '@/shared/config/appVersion'
 import { DEMO_ACCOUNTS } from './authApi'
 
 export interface LoginScreenProps {
@@ -143,6 +144,12 @@ export function LoginScreen({
             </div>
           </div>
         </div>
+        <footer
+          data-testid="web-version-footer"
+          className="mt-4 text-center text-xs text-slate-400"
+        >
+          {getWebVersionLabel()}
+        </footer>
       </div>
     </div>
   )
