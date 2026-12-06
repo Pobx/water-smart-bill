@@ -80,6 +80,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Record release start time
+        run: echo "START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
@@ -150,6 +153,7 @@ jobs:
             -p "$INPUT_PLATFORM" \
             -g "$INPUT_GROUPS" \
             -n "$INPUT_NOTE" \
+            --no-slack \
             -y
 
       - name: Clean up decoded credentials
@@ -157,3 +161,40 @@ jobs:
         run: |
           rm -f firebase-sa.json AuthKey.p8 app/env/server.json app/env/lan.local.json \
                 app/android/key.properties app/android/app/upload-keystore.jks
+
+      - name: Notify Slack (Success / Failed)
+        if: always()
+        working-directory: .
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_ALERT_WEBHOOK_URL: ${{ secrets.SLACK_ALERT_WEBHOOK_URL }}
+          JOB_STATUS: ${{ job.status }}
+          SERVICE_NAME: Water Smart Bill
+          ENVIRONMENT: ${{ github.event.inputs.env || 'prod' }}
+          PLATFORM: ${{ github.event.inputs.platform || 'android' }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          RELEASE_TRACK: Firebase App Distribution (${{ github.event.inputs.groups || 'qa' }})
+          BRANCH: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MSG: ${{ github.event.inputs.note || github.event.head_commit.message || 'Mobile release via GitHub Actions' }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LIVE_URL: https://console.firebase.google.com/project/water-smart-bill/appdistribution
+          TRIGGERED_BY: ${{ github.actor }}
+        run: |
+          chmod +x deploy/scripts/notify-slack.sh
+          SEMVER="$(awk '/^version:/{print $2; exit}' mobile-flutter/app/pubspec.yaml | cut -d'+' -f1)"
+          export APP_VERSION="v${SEMVER:-1.1.0}"
+          ELAPSED=$(( $(date +%s) - ${START_EPOCH:-$(date +%s)} ))
+          if (( ELAPSED >= 60 )); then
+            export DURATION="$((ELAPSED / 60))m $((ELAPSED % 60))s"
+          else
+            export DURATION="${ELAPSED}s"
+          fi
+          if [[ "$JOB_STATUS" == "success" ]]; then
+            ./deploy/scripts/notify-slack.sh --type mobile --status success
+          else
+            export FAILED_STAGE="Flutter Build / Signing / Firebase App Distribution Upload"
+            export ERROR_SUMMARY="Mobile release job ended with status: ${JOB_STATUS}. Check Build & Signing Logs for details."
+            ./deploy/scripts/notify-slack.sh --type mobile --status failed
+          fi

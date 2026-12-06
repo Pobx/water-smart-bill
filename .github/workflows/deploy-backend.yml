@@ -106,3 +106,44 @@ jobs:
       - name: Clean up SSH key
         if: always()
         run: rm -f ~/.ssh/vps_deploy_key
+
+  notify-slack:
+    needs: [test-and-build, deploy-vps]
+    if: always()
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Send Slack notification (Success / Failed)
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_ALERT_WEBHOOK_URL: ${{ secrets.SLACK_ALERT_WEBHOOK_URL }}
+          BUILD_RESULT: ${{ needs.test-and-build.result }}
+          DEPLOY_RESULT: ${{ needs.deploy-vps.result }}
+          IMAGE_TAG: ${{ github.event.inputs.image_tag || needs.test-and-build.outputs.image_tag || 'latest' }}
+          SERVICE_NAME: water-smart-bill-backend
+          ENVIRONMENT: PRODUCTION
+          TARGET_HOST: Hostinger VPS / api.wsbill.tech
+          BRANCH: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MSG: ${{ github.event.head_commit.message || 'Manual backend deploy' }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LIVE_URL: https://api.wsbill.tech/healthz
+          TRIGGERED_BY: ${{ github.actor }}
+        run: |
+          chmod +x deploy/scripts/notify-slack.sh
+          if [[ "$DEPLOY_RESULT" == "success" && ( "$BUILD_RESULT" == "success" || "$BUILD_RESULT" == "skipped" ) ]]; then
+            ./deploy/scripts/notify-slack.sh --type backend --status success
+          else
+            if [[ "$BUILD_RESULT" != "success" && "$BUILD_RESULT" != "skipped" ]]; then
+              export FAILED_STAGE="Go Unit Tests / Docker Image Build (${BUILD_RESULT})"
+              export ERROR_SUMMARY="Backend test-and-build job ended with status: ${BUILD_RESULT}. Inspect workflow logs."
+            else
+              export FAILED_STAGE="Hostinger VPS Deploy / Health Check (${DEPLOY_RESULT})"
+              export ERROR_SUMMARY="VPS deployment or healthz check failed (${DEPLOY_RESULT}). Inspect deploy-vps logs."
+            fi
+            ./deploy/scripts/notify-slack.sh --type backend --status failed
+          fi
