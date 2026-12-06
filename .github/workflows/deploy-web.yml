@@ -7,6 +7,14 @@ on:
       - "frontend-react/**"
       - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
+    inputs:
+      target_env:
+        description: Target GitHub Environment
+        type: choice
+        options:
+          - staging
+          - prod
+        default: staging
 
 permissions:
   contents: read
@@ -14,7 +22,7 @@ permissions:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
-    environment: prod
+    environment: ${{ github.event.inputs.target_env || 'staging' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -42,6 +50,7 @@ jobs:
       - name: Build production bundle
         env:
           VITE_BUILD_NUMBER: ${{ github.run_number }}
+          VITE_APP_ENV: ${{ github.event.inputs.target_env || 'staging' }}
         run: npm run build
 
       - name: Generate production runtime config.js
@@ -49,12 +58,14 @@ jobs:
           API_BASE_URL: ${{ vars.PROD_API_URL || 'https://api.wsbill.tech' }}
           KEYCLOAK_AUTHORITY: ${{ vars.PROD_KEYCLOAK_ISSUER || 'https://auth.wsbill.tech/realms/water-smart-bill' }}
           KEYCLOAK_CLIENT_ID: water-web
+          APP_ENV: ${{ github.event.inputs.target_env || 'staging' }}
         run: |
           cat > dist/config.js <<EOF
           window.__APP_CONFIG__ = {
             API_BASE_URL: "${API_BASE_URL}",
             KEYCLOAK_AUTHORITY: "${KEYCLOAK_AUTHORITY}",
-            KEYCLOAK_CLIENT_ID: "${KEYCLOAK_CLIENT_ID}"
+            KEYCLOAK_CLIENT_ID: "${KEYCLOAK_CLIENT_ID}",
+            APP_ENV: "${APP_ENV}"
           };
           EOF
 
@@ -94,7 +105,7 @@ jobs:
           SLACK_ALERT_WEBHOOK_URL: ${{ secrets.SLACK_ALERT_WEBHOOK_URL }}
           JOB_STATUS: ${{ job.status }}
           SERVICE_NAME: water-smart-bill-web
-          ENVIRONMENT: PRODUCTION
+          ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod') && 'PRODUCTION' || 'STAGING' }}
           BRANCH: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
           COMMIT_MSG: ${{ github.event.head_commit.message || 'Manual web deploy' }}

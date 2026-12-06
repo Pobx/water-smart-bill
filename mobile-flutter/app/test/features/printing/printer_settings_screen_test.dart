@@ -149,8 +149,12 @@ void main() {
 
         expect(_containsBytes(transport.writtenBytes, const [0x1D, 0x76, 0x30, 0x00]), isTrue);
 
-        // Verify SemVer footer is displayed
+        // Verify SemVer footer is displayed and formatMobileVersionLabel obeys prod vs non-prod
         expect(find.byKey(const Key('app_version_footer')), findsOneWidget);
+        expect(formatMobileVersionLabel('1.1.1', 'staging'), 'v1.1.1(env: staging)');
+        expect(formatMobileVersionLabel('1.1.1', 'sit'), 'v1.1.1(env: sit)');
+        expect(formatMobileVersionLabel('1.1.1', 'prod'), 'v1.1.1');
+        expect(formatMobileVersionLabel('1.1.1', 'production'), 'v1.1.1');
 
         // Verify lastTestMs was persisted in Drift
         final afterTest = await (db.select(db.printerProfiles)

@@ -22,7 +22,8 @@ usage() {
   sed -n '2,12p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'
 }
 
-ENVIRONMENT="prod"
+ENVIRONMENT="staging"
+APP_ENV_LABEL=""
 PLATFORM="android"
 EXTRA_NOTE=""
 TESTER_GROUPS_OVERRIDE=""
@@ -53,9 +54,14 @@ if [[ -n "$TESTER_GROUPS_OVERRIDE" ]]; then
   FIREBASE_TESTER_GROUPS="$TESTER_GROUPS_OVERRIDE"
 fi
 
-if [[ "$ENVIRONMENT" != "local" && "$ENVIRONMENT" != "prod" ]]; then
-  echo "[ERR] -e/--env must be 'local' or 'prod' (got: '$ENVIRONMENT')" >&2
+if [[ "$ENVIRONMENT" != "local" && "$ENVIRONMENT" != "staging" && "$ENVIRONMENT" != "prod" ]]; then
+  echo "[ERR] -e/--env must be 'local', 'staging', or 'prod' (got: '$ENVIRONMENT')" >&2
   exit 1
+fi
+APP_ENV_LABEL="$ENVIRONMENT"
+if [[ "$ENVIRONMENT" == "staging" ]]; then
+  # Reuse 'prod' Gradle flavor & Firebase App ID while injecting APP_ENV=staging
+  ENVIRONMENT="prod"
 fi
 
 if [[ "$PLATFORM" != "android" && "$PLATFORM" != "ios" && "$PLATFORM" != "both" ]]; then
@@ -100,11 +106,11 @@ if [[ "$ENVIRONMENT" == "prod" ]]; then
     DEFINE_FILE="$(mktemp -t water-prod-define.XXXXXX).json"
     trap 'rm -f "$DEFINE_FILE"' EXIT
     APP_SEMVER="$(awk '/^version:/{print $2; exit}' "$APP/pubspec.yaml" | cut -d'+' -f1)"
-    APP_SEMVER="${APP_SEMVER:-1.1.0}"
+    APP_SEMVER="${APP_SEMVER:-1.1.1}"
     APP_BUILD="${BUILD_NUMBER:-1}"
-    jq -n --arg api "$PROD_API" --arg kc "$PROD_KC" --arg ver "$APP_SEMVER" --arg bld "$APP_BUILD" \
-      '{API_BASE_URL: $api, KEYCLOAK_ISSUER: $kc, DEV_DEMO_TOKEN: "", APP_VERSION: $ver, APP_BUILD_NUMBER: $bld}' > "$DEFINE_FILE"
-    echo "[INFO] Generated prod dart-define (API=$PROD_API, KC=$PROD_KC, v$APP_SEMVER+$APP_BUILD)"
+    jq -n --arg api "$PROD_API" --arg kc "$PROD_KC" --arg env "$APP_ENV_LABEL" --arg ver "$APP_SEMVER" --arg bld "$APP_BUILD" \
+      '{API_BASE_URL: $api, KEYCLOAK_ISSUER: $kc, DEV_DEMO_TOKEN: "", APP_ENV: $env, APP_VERSION: $ver, APP_BUILD_NUMBER: $bld}' > "$DEFINE_FILE"
+    echo "[INFO] Generated $APP_ENV_LABEL dart-define (API=$PROD_API, KC=$PROD_KC, v$APP_SEMVER+$APP_BUILD)"
   fi
   if ! jq -e '(.API_BASE_URL // "") | startswith("https://")' "$DEFINE_FILE" >/dev/null; then
     echo "[ERR] Production build requires API_BASE_URL starting with https://" >&2

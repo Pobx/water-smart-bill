@@ -24,10 +24,16 @@ abstract final class AppConfig {
     defaultValue: '',
   );
 
+  /// Deployment environment name (e.g. `dev`, `sit`, `staging`, `prod`).
+  static const String appEnv = String.fromEnvironment(
+    'APP_ENV',
+    defaultValue: 'dev',
+  );
+
   /// Semantic version (SemVer 2.0.0) injected at release build time.
   static const String appVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '1.1.0',
+    defaultValue: '1.1.1',
   );
 
   /// CI build number injected at release build time.
