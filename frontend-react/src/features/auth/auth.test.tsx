@@ -41,6 +41,30 @@ describe('Login Gate & Role-Based UI (Keycloak + Fallback)', () => {
     )
   })
 
+  it('toggles password visibility between hidden and visible without submitting', () => {
+    render(<App />)
+
+    const passwordInput = screen.getByLabelText('รหัสผ่าน')
+    expect(passwordInput).toHaveAttribute('type', 'password')
+
+    const showButton = screen.getByRole('button', { name: 'แสดงรหัสผ่าน' })
+    expect(showButton).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(showButton)
+    expect(passwordInput).toHaveAttribute('type', 'text')
+
+    const hideButton = screen.getByRole('button', { name: 'ซ่อนรหัสผ่าน' })
+    expect(hideButton).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    fireEvent.click(hideButton)
+    expect(passwordInput).toHaveAttribute('type', 'password')
+    expect(screen.getByRole('button', { name: 'แสดงรหัสผ่าน' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    )
+  })
+
   it('rejects invalid credentials and keeps user on Login Screen', async () => {
     render(<App />)
 
