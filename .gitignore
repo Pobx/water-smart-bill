@@ -18,6 +18,8 @@ Thumbs.db
 .vscode/
 
 # Environment & logs
+tmp/
+*.secrets.env
 *.log
 .env
 .env.*
