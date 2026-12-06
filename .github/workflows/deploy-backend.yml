@@ -14,6 +14,13 @@ on:
         type: string
         required: false
         default: ""
+      target_env:
+        description: Target GitHub Environment
+        type: choice
+        options:
+          - staging
+          - prod
+        default: staging
 
 permissions:
   contents: read
@@ -66,7 +73,7 @@ jobs:
           platforms: linux/amd64
           push: true
           build-args: |
-            APP_VERSION=1.1.0
+            APP_VERSION=1.1.1
             APP_COMMIT=${{ github.sha }}
             APP_BUILD_TIME=${{ github.event.head_commit.timestamp }}
           tags: |
@@ -79,7 +86,7 @@ jobs:
     needs: [test-and-build]
     if: ${{ always() && (needs.test-and-build.result == 'success' || needs.test-and-build.result == 'skipped') }}
     runs-on: ubuntu-latest
-    environment: prod
+    environment: ${{ github.event.inputs.target_env || 'staging' }}
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -115,7 +122,7 @@ jobs:
     needs: [test-and-build, deploy-vps]
     if: always()
     runs-on: ubuntu-latest
-    environment: prod
+    environment: ${{ github.event.inputs.target_env || 'staging' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -128,7 +135,7 @@ jobs:
           DEPLOY_RESULT: ${{ needs.deploy-vps.result }}
           IMAGE_TAG: ${{ github.event.inputs.image_tag || needs.test-and-build.outputs.image_tag || 'latest' }}
           SERVICE_NAME: water-smart-bill-backend
-          ENVIRONMENT: PRODUCTION
+          ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod') && 'PRODUCTION' || 'STAGING' }}
           TARGET_HOST: Hostinger VPS / api.wsbill.tech
           BRANCH: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}

@@ -3,7 +3,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG APP_VERSION=1.1.0
+ARG APP_VERSION=1.1.1
 ARG APP_COMMIT=dev
 ARG APP_BUILD_TIME=""
 RUN CGO_ENABLED=0 GOOS=linux go build \

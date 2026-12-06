@@ -7,9 +7,10 @@ on:
         description: Target environment
         type: choice
         options:
+          - staging
           - prod
           - local
-        default: prod
+        default: staging
       platform:
         description: Target platform
         type: choice
@@ -39,7 +40,7 @@ jobs:
   release:
     runs-on: ${{ (github.event_name == 'push' || github.event.inputs.platform == 'android') && 'ubuntu-latest' || 'macos-14' }}
     timeout-minutes: 60
-    environment: ${{ github.event.inputs.env || 'prod' }}
+    environment: ${{ github.event.inputs.env || 'staging' }}
     defaults:
       run:
         working-directory: mobile-flutter
@@ -50,7 +51,7 @@ jobs:
       GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/mobile-flutter/firebase-sa.json
       ASC_KEY_PATH: ${{ github.workspace }}/mobile-flutter/AuthKey.p8
       BUILD_NUMBER: ${{ github.run_number }}
-      INPUT_ENV: ${{ github.event.inputs.env || 'prod' }}
+      INPUT_ENV: ${{ github.event.inputs.env || 'staging' }}
       INPUT_PLATFORM: ${{ github.event.inputs.platform || 'android' }}
       INPUT_GROUPS: ${{ github.event.inputs.groups || 'qa' }}
       INPUT_NOTE: ${{ github.event.inputs.note || '' }}
@@ -108,7 +109,7 @@ jobs:
           FIREBASE_SA_JSON_B64: ${{ secrets.FIREBASE_SA_JSON_B64 }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           PROD_ENV_JSON_B64: ${{ secrets.PROD_ENV_JSON_B64 }}
-          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 || secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -170,7 +171,7 @@ jobs:
           SLACK_ALERT_WEBHOOK_URL: ${{ secrets.SLACK_ALERT_WEBHOOK_URL }}
           JOB_STATUS: ${{ job.status }}
           SERVICE_NAME: Water Smart Bill
-          ENVIRONMENT: ${{ github.event.inputs.env || 'prod' }}
+          ENVIRONMENT: ${{ (github.event.inputs.env == 'prod') && 'PRODUCTION' || 'STAGING' }}
           PLATFORM: ${{ github.event.inputs.platform || 'android' }}
           BUILD_NUMBER: ${{ github.run_number }}
           RELEASE_TRACK: Firebase App Distribution (${{ github.event.inputs.groups || 'qa' }})
