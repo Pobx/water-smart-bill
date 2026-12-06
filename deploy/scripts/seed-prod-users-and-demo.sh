@@ -15,16 +15,22 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ENV_FILE="$ROOT/deploy/.env.prod"
+TARGET_ENV="prod"
+ENV_FILE="${ENV_FILE:-}"
 WITH_METERS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --env) TARGET_ENV="${2:-prod}"; shift 2 ;;
     --with-200-meters) WITH_METERS=1; shift ;;
     -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "[ERR] Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
+
+if [[ -z "$ENV_FILE" ]]; then
+  ENV_FILE="$ROOT/deploy/.env.${TARGET_ENV}"
+fi
 
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "[ERR] Missing $ENV_FILE" >&2
@@ -56,7 +62,7 @@ if [[ -z "$ADMIN_TOKEN" || "$ADMIN_TOKEN" == "null" ]]; then
 fi
 
 # Ensure Keycloak 26 Declarative User Profile allows Admin-managed org_id BEFORE creating users
-bash "$ROOT/deploy/scripts/reconcile-keycloak-prod.sh"
+ENV_FILE="$ENV_FILE" bash "$ROOT/deploy/scripts/reconcile-keycloak-prod.sh"
 
 create_or_update_user() {
   local username="$1"
@@ -134,4 +140,4 @@ else
   echo "==> [3/3] Skipping 200-meter demo seed (pass --with-200-meters to seed)."
 fi
 
-echo "==> Done! You can now sign in at https://app.wsbill.tech and the Flutter Mobile App."
+echo "==> Done! You can now sign in at ${WEB_PUBLIC_URL:-https://app.wsbill.tech} and the Flutter Mobile App."
