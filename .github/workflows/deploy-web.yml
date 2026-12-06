@@ -23,6 +23,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Record build start time
+        run: echo "START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
@@ -80,3 +83,35 @@ jobs:
       - name: Clean up Service Account file
         if: always()
         run: rm -f /tmp/firebase-hosting-sa.json
+
+      - name: Notify Slack (Success / Failed)
+        if: always()
+        working-directory: .
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_ALERT_WEBHOOK_URL: ${{ secrets.SLACK_ALERT_WEBHOOK_URL }}
+          JOB_STATUS: ${{ job.status }}
+          SERVICE_NAME: water-smart-bill-web
+          ENVIRONMENT: PRODUCTION
+          BRANCH: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_MSG: ${{ github.event.head_commit.message || 'Manual web deploy' }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LIVE_URL: https://app.wsbill.tech
+          TRIGGERED_BY: ${{ github.actor }}
+        run: |
+          chmod +x deploy/scripts/notify-slack.sh
+          ELAPSED=$(( $(date +%s) - ${START_EPOCH:-$(date +%s)} ))
+          if (( ELAPSED >= 60 )); then
+            export DURATION="$((ELAPSED / 60))m $((ELAPSED % 60))s"
+          else
+            export DURATION="${ELAPSED}s"
+          fi
+          if [[ "$JOB_STATUS" == "success" ]]; then
+            ./deploy/scripts/notify-slack.sh --type web --status success
+          else
+            export FAILED_STAGE="Vitest / Vite Build / Firebase Hosting Deploy"
+            export ERROR_SUMMARY="Web build-and-deploy job ended with status: ${JOB_STATUS}. Check Build Logs for details."
+            ./deploy/scripts/notify-slack.sh --type web --status failed
+          fi
