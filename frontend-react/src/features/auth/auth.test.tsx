@@ -20,6 +20,7 @@ describe('Login Gate & Role-Based UI (Keycloak + Fallback)', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     sessionStorage.clear()
+    delete (window as Window & { __APP_CONFIG__?: unknown }).__APP_CONFIG__
   })
 
   it('shows Login Screen first when unauthenticated and does not auto-login somchai_staff', () => {
@@ -172,5 +173,45 @@ describe('Login Gate & Role-Based UI (Keycloak + Fallback)', () => {
     expect(screen.getByText(/นารี จากคีย์โคลก/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /4. การเงิน & รับชำระ/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /1. ข้อมูล อบต./i })).not.toBeInTheDocument()
+  })
+
+  it('blocks demo login fallback in prod when Keycloak is unreachable (network error)', async () => {
+    ;(window as Window & { __APP_CONFIG__?: { APP_ENV?: string } }).__APP_CONFIG__ = {
+      APP_ENV: 'prod',
+    }
+
+    render(<App />)
+    loginAs('admin_hsg', 'water1234')
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /ไม่สามารถเชื่อมต่อระบบยืนยันตัวตน \(Keycloak\) ได้/i
+      )
+    })
+    expect(screen.queryByLabelText('Left Sidebar')).not.toBeInTheDocument()
+  })
+
+  it('blocks demo login fallback in production when Keycloak returns HTTP 503', async () => {
+    ;(window as Window & { __APP_CONFIG__?: { APP_ENV?: string } }).__APP_CONFIG__ = {
+      APP_ENV: 'production',
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: async () => ({ error: 'service_unavailable' }),
+      })
+    )
+
+    render(<App />)
+    loginAs('admin_hsg', 'water1234')
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /ไม่สามารถเชื่อมต่อระบบยืนยันตัวตน \(Keycloak\) ได้/i
+      )
+    })
+    expect(screen.queryByLabelText('Left Sidebar')).not.toBeInTheDocument()
   })
 })
