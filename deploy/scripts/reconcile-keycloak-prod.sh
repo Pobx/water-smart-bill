@@ -21,7 +21,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-ENV_FILE="${ENV_FILE:-$ROOT/deploy/.env.prod}"
+ENV_FILE="${ENV_FILE:-$ROOT/deploy/.env.staging}"
+REALM_OVERRIDE=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --realm) REALM_OVERRIDE="${2:-}"; shift 2 ;;
+    --env-file) ENV_FILE="${2:-}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
 
 if [[ -f "$ENV_FILE" ]]; then
   # shellcheck disable=SC1090
@@ -30,7 +39,7 @@ fi
 
 KC_URL="${KEYCLOAK_PUBLIC_URL:-https://auth.wsbill.tech}"
 KC_URL="${KC_URL%/}"
-REALM="${KEYCLOAK_REALM:-water-smart-bill}"
+REALM="${REALM_OVERRIDE:-${KEYCLOAK_REALM:-staging}}"
 KC_ADMIN="${KEYCLOAK_ADMIN:-}"
 KC_ADMIN_PW="${KEYCLOAK_ADMIN_PASSWORD:-}"
 
@@ -39,9 +48,9 @@ if [[ -z "$KC_ADMIN" || -z "$KC_ADMIN_PW" ]]; then
   exit 1
 fi
 
-echo "==> [Keycloak Reconcile] Waiting for $KC_URL/realms/$REALM ..."
+echo "==> [Keycloak Reconcile] Waiting for $KC_URL/realms/master ..."
 for _ in $(seq 1 30); do
-  if curl -fsS --max-time 5 "$KC_URL/realms/$REALM" >/dev/null 2>&1; then
+  if curl -fsS --max-time 5 "$KC_URL/realms/master" >/dev/null 2>&1; then
     break
   fi
   sleep 3
@@ -56,6 +65,22 @@ ADMIN_TOKEN=$(curl -fsS -X POST "${KC_URL}/realms/master/protocol/openid-connect
 if [[ -z "$ADMIN_TOKEN" || "$ADMIN_TOKEN" == "null" ]]; then
   echo "[ERR] Failed to authenticate with Keycloak master realm." >&2
   exit 1
+fi
+
+# 0. Ensure realm exists (create from template if missing on Shared Keycloak)
+if ! curl -fsS -o /dev/null "${KC_URL}/admin/realms/${REALM}" -H "Authorization: Bearer ${ADMIN_TOKEN}"; then
+  echo "==> [Keycloak Reconcile] Realm '${REALM}' not found; importing from realm-water.prod.json..."
+  REALM_PAYLOAD=$(jq --arg r "$REALM" '.realm = $r | .bruteForceProtected = true' "$ROOT/deploy/keycloak/realm-water.prod.json")
+  curl -fsS -o /dev/null -X POST "${KC_URL}/admin/realms" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+    -H "Content-Type: application/json" \
+    -d "$REALM_PAYLOAD"
+else
+  # Ensure brute-force protection is enabled on existing realm
+  curl -fsS -o /dev/null -X PUT "${KC_URL}/admin/realms/${REALM}" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+    -H "Content-Type: application/json" \
+    -d '{"bruteForceProtected":true,"failureFactor":5,"waitIncrementSeconds":60,"maxFailureWaitSeconds":900}'
 fi
 
 # 1. Reconcile Declarative User Profile: ADMIN_EDIT + explicit admin-only org_id

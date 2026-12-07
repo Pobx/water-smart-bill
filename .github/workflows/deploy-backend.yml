@@ -19,7 +19,8 @@ on:
         type: choice
         options:
           - staging
-          - prod
+          - prod_site1
+          - prod_site2
         default: staging
 
 permissions:
@@ -206,14 +207,14 @@ jobs:
           DURATION: ${{ needs.post-deploy-smoke.outputs.duration || 'N/A' }}
           IMAGE_TAG: ${{ github.event.inputs.image_tag || needs.test-and-build.outputs.image_tag || 'latest' }}
           SERVICE_NAME: water-smart-bill-backend
-          ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod') && 'PRODUCTION' || 'STAGING' }}
-          TARGET_HOST: ${{ (github.event.inputs.target_env == 'prod') && 'Hostinger VPS / api.wsbill.tech' || 'Hostinger VPS / staging.api.wsbill.tech' }}
+          ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod_site1') && 'PROD_SITE1' || ((github.event.inputs.target_env == 'prod_site2') && 'PROD_SITE2' || 'STAGING') }}
+          TARGET_HOST: ${{ vars.API_PUBLIC_URL || ((github.event.inputs.target_env == 'prod_site1') && 'https://prod-site1.api.wsbill.tech' || ((github.event.inputs.target_env == 'prod_site2') && 'https://prod-site2.api.wsbill.tech' || 'https://staging.api.wsbill.tech')) }}
           BRANCH: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
           COMMIT_MSG: ${{ github.event.head_commit.message || 'Manual backend deploy' }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          LIVE_URL: ${{ (github.event.inputs.target_env == 'prod') && 'https://api.wsbill.tech/healthz' || 'https://staging.api.wsbill.tech/healthz' }}
+          LIVE_URL: ${{ format('{0}/healthz', vars.API_PUBLIC_URL || ((github.event.inputs.target_env == 'prod_site1') && 'https://prod-site1.api.wsbill.tech' || ((github.event.inputs.target_env == 'prod_site2') && 'https://prod-site2.api.wsbill.tech' || 'https://staging.api.wsbill.tech'))) }}
           TRIGGERED_BY: ${{ github.actor }}
         run: |
           chmod +x deploy/scripts/notify-slack.sh

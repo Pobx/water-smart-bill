@@ -1,0 +1,46 @@
+# =============================================================================
+# Water Smart Bill — Shared Keycloak 26 Container (3 Isolated Realms / VPS)
+#
+# VPS #1 Realms: staging, prod_site1, prod_site2
+# VPS #2 Realms: prod_site1, prod_site2, prod_site3
+#
+# Memory & Pool Tuning:
+#   - KVM 2 (8 GB):  -Xms512m -Xmx1280m, KC_DB_POOL_MAX_SIZE=15
+#   - KVM 4 (16 GB): -Xms1024m -Xmx2048m, KC_DB_POOL_MAX_SIZE=25
+# =============================================================================
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: wsbill-keycloak
+    restart: unless-stopped
+    command: ["start"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://wsbill-postgres:5432/${KC_DB_NAME:-keycloak_db}
+      KC_DB_USERNAME: ${KC_DB_USER:-kc_app}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:?Set KC_DB_PASSWORD in deploy/.env.keycloak}
+      KC_DB_POOL_INITIAL_SIZE: ${KC_DB_POOL_INITIAL_SIZE:-2}
+      KC_DB_POOL_MIN_SIZE: ${KC_DB_POOL_MIN_SIZE:-2}
+      KC_DB_POOL_MAX_SIZE: ${KC_DB_POOL_MAX_SIZE:-15}
+      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:-https://auth.wsbill.tech}
+      KC_HOSTNAME_STRICT: "false"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:?Set KEYCLOAK_ADMIN in deploy/.env.keycloak}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in deploy/.env.keycloak}
+      JAVA_OPTS_APPEND: "${KEYCLOAK_JAVA_OPTS:--Xms512m -Xmx1280m}"
+    volumes:
+      - ./keycloak/themes/water-smart-bill:/opt/keycloak/themes/water-smart-bill:ro
+    networks:
+      wsbill_db_net: {}
+      wsbill_proxy_net:
+        aliases:
+          - wsbill-keycloak
+
+networks:
+  wsbill_db_net:
+    external: true
+  wsbill_proxy_net:
+    external: true

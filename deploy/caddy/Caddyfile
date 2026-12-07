@@ -1,19 +1,19 @@
-# Caddy 2 Auto-HTTPS Reverse Proxy for Water Smart Bill (wsbill.tech)
+# Caddy 2 Auto-HTTPS Reverse Proxy for Water Smart Bill (wsbill.tech — VPS #1)
 # Automatically issues and renews Let's Encrypt TLS certificates for:
-#   Production:
-#     - https://api.wsbill.tech          -> wsbill-prod-backend:8080
-#     - https://auth.wsbill.tech         -> wsbill-prod-keycloak:8080
-#   Staging:
-#     - https://staging.api.wsbill.tech  -> wsbill-staging-backend:8080
-#     - https://staging.auth.wsbill.tech -> wsbill-staging-keycloak:8080
+#   Shared Keycloak (3 Realms: staging, prod_site1, prod_site2):
+#     - https://auth.wsbill.tech          -> wsbill-keycloak:8080
+#     - https://staging.auth.wsbill.tech  -> wsbill-keycloak:8080 (alias for staging mobile)
+#   Site APIs (strict <= 10s upstream response header timeout):
+#     - https://staging.api.wsbill.tech    -> wsbill-staging-backend:8080
+#     - https://prod-site1.api.wsbill.tech -> wsbill-prod_site1-backend:8080
+#     - https://prod-site2.api.wsbill.tech -> wsbill-prod_site2-backend:8080
 
 {
 	email {$ACME_EMAIL:admin@wsbill.tech}
 }
 
-api.wsbill.tech {
+(api_security_headers) {
 	encode zstd gzip
-
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
 		X-Content-Type-Options "nosniff"
@@ -21,64 +21,71 @@ api.wsbill.tech {
 		Referrer-Policy "strict-origin-when-cross-origin"
 		-Server
 	}
+}
 
-	# Block Swagger UI in production
-	@swagger path /swagger /swagger/*
-	respond @swagger 404
-
-	reverse_proxy wsbill-prod-backend:8080 {
+(kc_proxy) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	reverse_proxy wsbill-keycloak:8080 {
 		header_up X-Real-IP {remote_host}
 		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		transport http {
+			dial_timeout 2s
+			response_header_timeout 10s
+		}
 	}
 }
 
 auth.wsbill.tech {
-	encode zstd gzip
-
-	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		-Server
-	}
-
-	reverse_proxy wsbill-prod-keycloak:8080 {
-		header_up X-Real-IP {remote_host}
-		header_up X-Forwarded-Proto {scheme}
-		header_up X-Forwarded-Host {host}
-	}
-}
-
-staging.api.wsbill.tech {
-	encode zstd gzip
-
-	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "DENY"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		-Server
-	}
-
-	reverse_proxy wsbill-staging-backend:8080 {
-		header_up X-Real-IP {remote_host}
-		header_up X-Forwarded-Proto {scheme}
-	}
+	import kc_proxy
 }
 
 staging.auth.wsbill.tech {
-	encode zstd gzip
+	import kc_proxy
+}
 
-	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-		X-Content-Type-Options "nosniff"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		-Server
-	}
-
-	reverse_proxy wsbill-staging-keycloak:8080 {
+staging.api.wsbill.tech {
+	import api_security_headers
+	reverse_proxy wsbill-staging-backend:8080 {
 		header_up X-Real-IP {remote_host}
 		header_up X-Forwarded-Proto {scheme}
-		header_up X-Forwarded-Host {host}
+		transport http {
+			dial_timeout 2s
+			response_header_timeout 10s
+		}
+	}
+}
+
+prod-site1.api.wsbill.tech {
+	import api_security_headers
+	@swagger path /swagger /swagger/*
+	respond @swagger 404
+	reverse_proxy wsbill-prod_site1-backend:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		transport http {
+			dial_timeout 2s
+			response_header_timeout 10s
+		}
+	}
+}
+
+prod-site2.api.wsbill.tech {
+	import api_security_headers
+	@swagger path /swagger /swagger/*
+	respond @swagger 404
+	reverse_proxy wsbill-prod_site2-backend:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		transport http {
+			dial_timeout 2s
+			response_header_timeout 10s
+		}
 	}
 }

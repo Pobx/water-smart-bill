@@ -13,7 +13,8 @@ on:
         type: choice
         options:
           - staging
-          - prod
+          - prod_site1
+          - prod_site2
         default: staging
 
 permissions:
@@ -55,10 +56,10 @@ jobs:
 
       - name: Generate runtime config.js
         env:
-          API_BASE_URL: ${{ (github.event.inputs.target_env == 'prod') && (vars.PROD_API_URL || 'https://api.wsbill.tech') || (vars.STAGING_API_URL || 'https://staging.api.wsbill.tech') }}
-          KEYCLOAK_AUTHORITY: ${{ (github.event.inputs.target_env == 'prod') && (vars.PROD_KEYCLOAK_ISSUER || 'https://auth.wsbill.tech/realms/water-smart-bill') || (vars.STAGING_KEYCLOAK_ISSUER || 'https://staging.auth.wsbill.tech/realms/water-smart-bill') }}
+          API_BASE_URL: ${{ vars.API_PUBLIC_URL || ((github.event.inputs.target_env == 'prod_site1') && 'https://prod-site1.api.wsbill.tech' || ((github.event.inputs.target_env == 'prod_site2') && 'https://prod-site2.api.wsbill.tech' || 'https://staging.api.wsbill.tech')) }}
+          KEYCLOAK_AUTHORITY: ${{ vars.KEYCLOAK_ISSUER || ((github.event.inputs.target_env == 'prod_site1') && 'https://auth.wsbill.tech/realms/prod_site1' || ((github.event.inputs.target_env == 'prod_site2') && 'https://auth.wsbill.tech/realms/prod_site2' || 'https://auth.wsbill.tech/realms/staging')) }}
           KEYCLOAK_CLIENT_ID: water-web
-          APP_ENV: ${{ github.event.inputs.target_env || 'staging' }}
+          APP_ENV: ${{ (github.event.inputs.target_env == 'prod_site1' || github.event.inputs.target_env == 'prod_site2') && 'production' || 'staging' }}
         run: |
           cat > dist/config.js <<EOF
           window.__APP_CONFIG__ = {
@@ -192,13 +193,13 @@ jobs:
           SMOKE_SUMMARY: ${{ needs.post-deploy-e2e.outputs.smoke_summary }}
           DURATION: ${{ needs.post-deploy-e2e.outputs.duration || 'N/A' }}
           SERVICE_NAME: water-smart-bill-web
-          ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod') && 'PRODUCTION' || 'STAGING' }}
+          ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod_site1') && 'PROD_SITE1' || ((github.event.inputs.target_env == 'prod_site2') && 'PROD_SITE2' || 'STAGING') }}
           BRANCH: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
           COMMIT_MSG: ${{ github.event.head_commit.message || 'Manual web deploy' }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          LIVE_URL: ${{ (github.event.inputs.target_env == 'prod') && 'https://app.wsbill.tech' || 'https://staging.wsbill.tech' }}
+          LIVE_URL: ${{ vars.WEB_PUBLIC_URL || ((github.event.inputs.target_env == 'prod_site1') && 'https://prod-site1.wsbill.tech' || ((github.event.inputs.target_env == 'prod_site2') && 'https://prod-site2.wsbill.tech' || 'https://staging.wsbill.tech')) }}
           TRIGGERED_BY: ${{ github.actor }}
         run: |
           chmod +x deploy/scripts/notify-slack.sh
