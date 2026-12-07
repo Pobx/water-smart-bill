@@ -71,7 +71,7 @@
   ```bash
   chmod +x deploy/scripts/seed-staging-qa-accounts.sh
   bash -n deploy/scripts/seed-staging-qa-accounts.sh
-  grep -nE "Test@1234567!|Bearer |hooks\.slack\.com/services/" deploy/scripts/seed-staging-qa-accounts.sh docs/testing/staging-test-account-setup.md || echo "CLEAN"
+  grep -nE "QA_AUTOMATE_PASSWORD=|Bearer |hooks\.slack\.com/services/" deploy/scripts/seed-staging-qa-accounts.sh docs/testing/staging-test-account-setup.md || echo "CLEAN"
   ```
   ผลลัพธ์ที่คาดหวัง: syntax ผ่านและแสดง `CLEAN`
 
