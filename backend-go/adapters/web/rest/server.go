@@ -9,6 +9,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+	"golang.org/x/time/rate"
 
 	"github.com/pobx/water-smart-bill/backend-go/adapters/session"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/web/rest/handler"
@@ -30,16 +31,34 @@ type ServerConfig struct {
 	AllowDemoTokens  bool
 	KeycloakTokenURL string
 	KeycloakClientID string
+	AllowedOrigins   []string
+	DisableRateLimit bool
 }
 
 func NewServer(cfg ServerConfig) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
+	e.IPExtractor = echo.ExtractIPFromXFFHeader(
+		echo.TrustLoopback(true),
+		echo.TrustLinkLocal(false),
+		echo.TrustPrivateNet(true),
+	)
+
+	isProd := strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") || strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "prod")
+	allowOrigins := make([]string, 0, len(cfg.AllowedOrigins))
+	for _, raw := range cfg.AllowedOrigins {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			allowOrigins = append(allowOrigins, trimmed)
+		}
+	}
+	if len(allowOrigins) == 0 && !isProd {
+		allowOrigins = []string{"*"}
+	}
 
 	e.Use(middleware.Recover())
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-		AllowOrigins: []string{"*"},
+		AllowOrigins: allowOrigins,
 		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
 		AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, "Idempotency-Key", "X-Device-Id", "If-None-Match"},
 	}))
@@ -85,7 +104,6 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	})
 
 	// Non-Prod Swagger Gate (strictly disabled in production)
-	isProd := strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") || strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "prod")
 	if !isProd {
 		e.GET("/api/v1/openapi.yaml", func(c echo.Context) error {
 			return c.Blob(http.StatusOK, "application/yaml", cfg.OpenAPISpec)
@@ -129,7 +147,15 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	registerAuthBFFRoutes(e, cfg)
 
 	// Protected API Group (Keycloak JWT + Redis Blacklist + Single-Device Session Check)
-	api := e.Group("/api/v1", authMiddleware(cfg))
+	apiMiddlewares := []echo.MiddlewareFunc{authMiddleware(cfg)}
+	var heavyRateLimit echo.MiddlewareFunc
+	if !cfg.DisableRateLimit {
+		generalLimiter := NewRateLimiterStore(rate.Limit(20), 40, 10*time.Minute, 5)
+		heavyLimiter := NewRateLimiterStore(rate.Every(3*time.Second), 3, 10*time.Minute, 5)
+		apiMiddlewares = append(apiMiddlewares, generalLimiter.Middleware(UserOrIPKey))
+		heavyRateLimit = heavyLimiter.Middleware(UserAndRouteKey)
+	}
+	api := e.Group("/api/v1", apiMiddlewares...)
 
 	api.POST("/auth/logout", func(c echo.Context) error {
 		claims := handler.GetClaims(c)
@@ -185,6 +211,10 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 
 	// Heavy endpoints share a bounded concurrency queue (max 5 concurrent, 3s queue wait -> 503 + Retry-After, 6s DB exec)
 	heavyQueue := WithConcurrencyQueue(5, 3*time.Second, 6*time.Second, 5)
+	heavyChain := []echo.MiddlewareFunc{heavyQueue}
+	if heavyRateLimit != nil {
+		heavyChain = []echo.MiddlewareFunc{heavyRateLimit, heavyQueue}
+	}
 	stdTimeout := WithRequestTimeout(4 * time.Second)
 
 	api.GET("/organizations", restHandler.GetOrganization, stdTimeout)
@@ -206,17 +236,17 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	api.GET("/tabwater/meters", restHandler.ListMeters, stdTimeout)
 	api.POST("/tabwater/meters", restHandler.CreateMeter, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.GET("/tabwater/meter-routes", restHandler.GetMeterRoutes, RequireRoles(rolesStaffOrAdmin), stdTimeout)
-	api.GET("/tabwater/offline-bundle", restHandler.GetOfflineBundle, RequireRoles(rolesStaffOrAdmin), heavyQueue)
+	api.GET("/tabwater/offline-bundle", restHandler.GetOfflineBundle, append([]echo.MiddlewareFunc{RequireRoles(rolesStaffOrAdmin)}, heavyChain...)...)
 	api.POST("/tabwater/ocr/meter-read", restHandler.ParseMeterOCR, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.GET("/tabwater/readings", restHandler.ListReadings, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.POST("/tabwater/readings", restHandler.RecordMeterReading, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.POST("/tabwater/readings/photo", restHandler.UploadMeterReadingPhoto, RequireRoles(rolesStaffOrAdmin), stdTimeout)
-	api.POST("/tabwater/readings/sync", restHandler.SyncOfflineReadings, RequireRoles(rolesStaffOrAdmin), heavyQueue)
+	api.POST("/tabwater/readings/sync", restHandler.SyncOfflineReadings, append([]echo.MiddlewareFunc{RequireRoles(rolesStaffOrAdmin)}, heavyChain...)...)
 	api.GET("/tabwater/invoices", restHandler.ListInvoices, stdTimeout)
 	api.POST("/tabwater/invoices/:id/pay", restHandler.PayInvoice, RequireRoles(rolesFinanceOrAdmin), stdTimeout)
 	api.POST("/tabwater/payments/bulk", restHandler.PayInvoicesBulk, RequireRoles(rolesFinanceOrAdmin), heavyQueue)
-	api.GET("/tabwater/reports/collections", restHandler.GetCollectionReport, RequireRoles(rolesFinanceOrAdmin), heavyQueue)
-	api.GET("/water-bills/reports/collections", restHandler.GetCollectionReport, RequireRoles(rolesFinanceOrAdmin), heavyQueue)
+	api.GET("/tabwater/reports/collections", restHandler.GetCollectionReport, append([]echo.MiddlewareFunc{RequireRoles(rolesFinanceOrAdmin)}, heavyChain...)...)
+	api.GET("/water-bills/reports/collections", restHandler.GetCollectionReport, append([]echo.MiddlewareFunc{RequireRoles(rolesFinanceOrAdmin)}, heavyChain...)...)
 
 	// Debt Notices & Meter Disconnection / Restoration
 	api.POST("/debt-notices", restHandler.CreateDebtNotice, RequireRoles(rolesAdminOnly))

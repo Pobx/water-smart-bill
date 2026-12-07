@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pobx/water-smart-bill/backend-go/adapters/cache"
 	"github.com/pobx/water-smart-bill/backend-go/application"
 	"github.com/pobx/water-smart-bill/backend-go/application/ports"
 )
@@ -17,10 +18,47 @@ import (
 // WaterBillService implements ports.WaterBillServiceInterface.
 type WaterBillService struct {
 	Repository ports.WaterBillRepositoryInterface
+	Cache      *cache.OrgCache
 }
 
 func NewWaterBillService(repo ports.WaterBillRepositoryInterface) *WaterBillService {
-	return &WaterBillService{Repository: repo}
+	return &WaterBillService{
+		Repository: repo,
+		Cache:      cache.NewOrgCache(1024),
+	}
+}
+
+func orgCacheSegment(scoped *int64) string {
+	if scoped == nil {
+		return "all"
+	}
+	return strconv.FormatInt(*scoped, 10)
+}
+
+func (s *WaterBillService) invalidateOrgKeys(orgID int64, suffixes ...string) {
+	if s.Cache == nil {
+		return
+	}
+	keys := make([]string, 0, len(suffixes)*2)
+	idStr := strconv.FormatInt(orgID, 10)
+	for _, suf := range suffixes {
+		keys = append(keys, "org:"+idStr+":"+suf, "org:all:"+suf)
+	}
+	s.Cache.InvalidateKey(keys...)
+}
+
+func (s *WaterBillService) invalidateScopedBundle(scoped *int64, fallbackOrgID int64) {
+	if scoped != nil {
+		s.invalidateOrgKeys(*scoped, "offline_bundle")
+		return
+	}
+	if fallbackOrgID > 0 {
+		s.invalidateOrgKeys(fallbackOrgID, "offline_bundle")
+		return
+	}
+	if s.Cache != nil {
+		s.Cache.InvalidatePrefix("org:")
+	}
 }
 
 func resolveTenantOrgID(claims application.Claims, requested *int64) (int64, *int64, error) {
@@ -39,7 +77,10 @@ func (s *WaterBillService) GetOrganization(ctx context.Context, claims applicati
 	if err != nil {
 		return application.Organization{}, err
 	}
-	return s.Repository.GetOrganization(ctx, scoped)
+	key := "org:" + orgCacheSegment(scoped) + ":info"
+	return cache.GetOrLoad(s.Cache, ctx, key, 10*time.Minute, func(ctx context.Context) (application.Organization, error) {
+		return s.Repository.GetOrganization(ctx, scoped)
+	})
 }
 
 func (s *WaterBillService) UpsertOrganization(ctx context.Context, claims application.Claims, cmd application.UpsertOrganizationCommand) (application.Organization, error) {
@@ -50,7 +91,11 @@ func (s *WaterBillService) UpsertOrganization(ctx context.Context, claims applic
 	if err != nil {
 		return application.Organization{}, err
 	}
-	return s.Repository.UpsertOrganization(ctx, orgID, cmd)
+	org, err := s.Repository.UpsertOrganization(ctx, orgID, cmd)
+	if err == nil {
+		s.invalidateOrgKeys(orgID, "info", "offline_bundle")
+	}
+	return org, err
 }
 
 func (s *WaterBillService) ListTambons(ctx context.Context) ([]application.TambonInfo, error) {
@@ -62,7 +107,10 @@ func (s *WaterBillService) ListZones(ctx context.Context, claims application.Cla
 	if err != nil {
 		return nil, err
 	}
-	return s.Repository.ListZones(ctx, scoped)
+	key := "org:" + orgCacheSegment(scoped) + ":zones"
+	return cache.GetOrLoad(s.Cache, ctx, key, 10*time.Minute, func(ctx context.Context) ([]application.Zone, error) {
+		return s.Repository.ListZones(ctx, scoped)
+	})
 }
 
 func (s *WaterBillService) ListMeterRoutes(ctx context.Context, claims application.Claims, requestedOrgID *int64) ([]application.MeterRoute, error) {
@@ -70,7 +118,10 @@ func (s *WaterBillService) ListMeterRoutes(ctx context.Context, claims applicati
 	if err != nil {
 		return nil, err
 	}
-	return s.Repository.FindMeterRoutes(ctx, scoped)
+	key := "org:" + orgCacheSegment(scoped) + ":routes"
+	return cache.GetOrLoad(s.Cache, ctx, key, 5*time.Minute, func(ctx context.Context) ([]application.MeterRoute, error) {
+		return s.Repository.FindMeterRoutes(ctx, scoped)
+	})
 }
 
 func (s *WaterBillService) CreateZone(ctx context.Context, claims application.Claims, cmd application.CreateZoneCommand) (application.Zone, error) {
@@ -81,7 +132,11 @@ func (s *WaterBillService) CreateZone(ctx context.Context, claims application.Cl
 	if err != nil {
 		return application.Zone{}, err
 	}
-	return s.Repository.CreateZone(ctx, orgID, cmd)
+	z, err := s.Repository.CreateZone(ctx, orgID, cmd)
+	if err == nil {
+		s.invalidateOrgKeys(orgID, "zones", "offline_bundle")
+	}
+	return z, err
 }
 
 func (s *WaterBillService) ListHomeowners(ctx context.Context, claims application.Claims, query string) ([]application.HomeownerUser, error) {
@@ -100,7 +155,11 @@ func (s *WaterBillService) CreateHomeowner(ctx context.Context, claims applicati
 	if err != nil {
 		return application.HomeownerUser{}, err
 	}
-	return s.Repository.CreateHomeowner(ctx, orgID, cmd)
+	u, err := s.Repository.CreateHomeowner(ctx, orgID, cmd)
+	if err == nil {
+		s.invalidateOrgKeys(orgID, "offline_bundle")
+	}
+	return u, err
 }
 
 func (s *WaterBillService) UpdateHomeownerAvatar(ctx context.Context, claims application.Claims, userID int64, avatarURL string) (application.HomeownerUser, error) {
@@ -111,7 +170,11 @@ func (s *WaterBillService) UpdateHomeownerAvatar(ctx context.Context, claims app
 	if err != nil {
 		return application.HomeownerUser{}, err
 	}
-	return s.Repository.UpdateHomeownerAvatar(ctx, scoped, userID, avatarURL)
+	u, err := s.Repository.UpdateHomeownerAvatar(ctx, scoped, userID, avatarURL)
+	if err == nil {
+		s.invalidateScopedBundle(scoped, u.OrgID)
+	}
+	return u, err
 }
 
 func (s *WaterBillService) GetActiveRateConfig(ctx context.Context, claims application.Claims) (application.MeterRateConfig, error) {
@@ -119,7 +182,10 @@ func (s *WaterBillService) GetActiveRateConfig(ctx context.Context, claims appli
 	if err != nil {
 		return application.MeterRateConfig{}, err
 	}
-	return s.Repository.GetActiveRateConfig(ctx, scoped)
+	key := "org:" + orgCacheSegment(scoped) + ":rate_config"
+	return cache.GetOrLoad(s.Cache, ctx, key, 10*time.Minute, func(ctx context.Context) (application.MeterRateConfig, error) {
+		return s.Repository.GetActiveRateConfig(ctx, scoped)
+	})
 }
 
 func (s *WaterBillService) SaveRateConfig(ctx context.Context, claims application.Claims, cmd application.SaveRateConfigCommand) (application.MeterRateConfig, error) {
@@ -130,7 +196,11 @@ func (s *WaterBillService) SaveRateConfig(ctx context.Context, claims applicatio
 	if err != nil {
 		return application.MeterRateConfig{}, err
 	}
-	return s.Repository.SaveRateConfig(ctx, orgID, cmd)
+	rc, err := s.Repository.SaveRateConfig(ctx, orgID, cmd)
+	if err == nil {
+		s.invalidateOrgKeys(orgID, "rate_config", "offline_bundle")
+	}
+	return rc, err
 }
 
 func (s *WaterBillService) UpdateRateConfig(ctx context.Context, claims application.Claims, configID int64, cmd application.UpdateRateConfigCommand) (application.MeterRateConfig, error) {
@@ -149,7 +219,11 @@ func (s *WaterBillService) UpdateRateConfig(ctx context.Context, claims applicat
 	if err != nil {
 		return application.MeterRateConfig{}, err
 	}
-	return s.Repository.UpdateRateConfig(ctx, scoped, configID, cmd)
+	rc, err := s.Repository.UpdateRateConfig(ctx, scoped, configID, cmd)
+	if err == nil {
+		s.invalidateOrgKeys(rc.OrgID, "rate_config", "offline_bundle")
+	}
+	return rc, err
 }
 
 func (s *WaterBillService) ListPeriods(ctx context.Context, claims application.Claims) ([]application.InvoicePeriod, error) {
@@ -157,7 +231,10 @@ func (s *WaterBillService) ListPeriods(ctx context.Context, claims application.C
 	if err != nil {
 		return nil, err
 	}
-	return s.Repository.ListPeriods(ctx, scoped)
+	key := "org:" + orgCacheSegment(scoped) + ":periods"
+	return cache.GetOrLoad(s.Cache, ctx, key, 5*time.Minute, func(ctx context.Context) ([]application.InvoicePeriod, error) {
+		return s.Repository.ListPeriods(ctx, scoped)
+	})
 }
 
 func (s *WaterBillService) CreatePeriod(ctx context.Context, claims application.Claims, cmd application.CreateInvoicePeriodCommand) (application.InvoicePeriod, error) {
@@ -168,7 +245,11 @@ func (s *WaterBillService) CreatePeriod(ctx context.Context, claims application.
 	if err != nil {
 		return application.InvoicePeriod{}, err
 	}
-	return s.Repository.CreatePeriod(ctx, orgID, cmd)
+	p, err := s.Repository.CreatePeriod(ctx, orgID, cmd)
+	if err == nil {
+		s.invalidateOrgKeys(orgID, "periods", "offline_bundle")
+	}
+	return p, err
 }
 
 func (s *WaterBillService) ListMeters(ctx context.Context, claims application.Claims, zoneID *int64, query string) ([]application.WaterMeter, error) {
@@ -187,7 +268,11 @@ func (s *WaterBillService) CreateMeter(ctx context.Context, claims application.C
 	if err != nil {
 		return application.WaterMeter{}, err
 	}
-	return s.Repository.CreateMeter(ctx, orgID, cmd)
+	m, err := s.Repository.CreateMeter(ctx, orgID, cmd)
+	if err == nil {
+		s.invalidateOrgKeys(orgID, "routes", "offline_bundle")
+	}
+	return m, err
 }
 
 func (s *WaterBillService) RecordMeterReading(ctx context.Context, claims application.Claims, cmd application.RecordMeterReadingCommand) (application.WaterInvoice, error) {
@@ -202,7 +287,11 @@ func (s *WaterBillService) RecordMeterReading(ctx context.Context, claims applic
 	if uid, ok := claims.ResolvedUserID(); ok && uid > 0 {
 		recorderID = uid
 	}
-	return s.Repository.RecordMeterReading(ctx, orgID, recorderID, cmd)
+	inv, err := s.Repository.RecordMeterReading(ctx, orgID, recorderID, cmd)
+	if err == nil {
+		s.invalidateOrgKeys(orgID, "offline_bundle")
+	}
+	return inv, err
 }
 
 func (s *WaterBillService) ListReadings(ctx context.Context, claims application.Claims, requestedOrgID *int64, filter application.MeterReadingFilter) ([]application.MeterReadingItem, error) {
@@ -227,63 +316,86 @@ func (s *WaterBillService) SyncOfflineReadings(ctx context.Context, claims appli
 	if uid, ok := claims.ResolvedUserID(); ok && uid > 0 {
 		recorderID = uid
 	}
-	return s.Repository.SyncOfflineReadings(ctx, orgID, recorderID, batch.Readings)
+	res, err := s.Repository.SyncOfflineReadings(ctx, orgID, recorderID, batch.Readings)
+	if err == nil && res.SyncedCount > 0 {
+		s.invalidateOrgKeys(orgID, "offline_bundle")
+	}
+	return res, err
 }
 
 func (s *WaterBillService) GetOfflineBundle(ctx context.Context, claims application.Claims, zoneID *int64) (application.OfflineBundle, error) {
-	org, err := s.GetOrganization(ctx, claims)
+	_, scoped, err := resolveTenantOrgID(claims, nil)
 	if err != nil {
 		return application.OfflineBundle{}, err
 	}
-	periods, err := s.ListPeriods(ctx, claims)
-	if err != nil {
-		return application.OfflineBundle{}, err
-	}
-	rateCfg, err := s.GetActiveRateConfig(ctx, claims)
-	if err != nil {
-		return application.OfflineBundle{}, err
-	}
-	zones, err := s.ListZones(ctx, claims)
-	if err != nil {
-		return application.OfflineBundle{}, err
-	}
-	meters, err := s.ListMeters(ctx, claims, zoneID, "")
-	if err != nil {
-		return application.OfflineBundle{}, err
-	}
-	// Attach unpaid arrears per meter for offline receipt printing (prior unpaid invoices).
-	_, scoped, _ := resolveTenantOrgID(claims, nil)
-	var activePeriodPtr *int64
-	for _, p := range periods {
-		if strings.EqualFold(p.Status, "active") {
-			id := p.ID
-			activePeriodPtr = &id
-			break
+	key := "org:" + orgCacheSegment(scoped) + ":offline_bundle"
+	bundle, err := cache.GetOrLoad(s.Cache, ctx, key, 3*time.Minute, func(ctx context.Context) (application.OfflineBundle, error) {
+		org, err := s.GetOrganization(ctx, claims)
+		if err != nil {
+			return application.OfflineBundle{}, err
 		}
-	}
-	if invoices, invErr := s.Repository.ListUnpaidArrearsByOrg(ctx, scoped, activePeriodPtr); invErr == nil {
-		arrearsByMeter := make(map[int64][]application.MeterArrear)
-		for _, inv := range invoices {
-			arrearsByMeter[inv.MeterID] = append(arrearsByMeter[inv.MeterID], application.MeterArrear{
-				InvoiceID:  inv.ID,
-				InvoiceNo:  inv.InvoiceNo,
-				PeriodName: inv.PeriodName,
-				TotalPaid:  inv.TotalPaid,
-			})
+		periods, err := s.ListPeriods(ctx, claims)
+		if err != nil {
+			return application.OfflineBundle{}, err
 		}
-		for i := range meters {
-			if list := arrearsByMeter[meters[i].MeterID]; len(list) > 0 {
-				meters[i].Arrears = list
+		rateCfg, err := s.GetActiveRateConfig(ctx, claims)
+		if err != nil {
+			return application.OfflineBundle{}, err
+		}
+		zones, err := s.ListZones(ctx, claims)
+		if err != nil {
+			return application.OfflineBundle{}, err
+		}
+		meters, err := s.ListMeters(ctx, claims, nil, "")
+		if err != nil {
+			return application.OfflineBundle{}, err
+		}
+		// Attach unpaid arrears per meter for offline receipt printing (prior unpaid invoices).
+		var activePeriodPtr *int64
+		for _, p := range periods {
+			if strings.EqualFold(p.Status, "active") {
+				id := p.ID
+				activePeriodPtr = &id
+				break
 			}
 		}
+		if invoices, invErr := s.Repository.ListUnpaidArrearsByOrg(ctx, scoped, activePeriodPtr); invErr == nil {
+			arrearsByMeter := make(map[int64][]application.MeterArrear)
+			for _, inv := range invoices {
+				arrearsByMeter[inv.MeterID] = append(arrearsByMeter[inv.MeterID], application.MeterArrear{
+					InvoiceID:  inv.ID,
+					InvoiceNo:  inv.InvoiceNo,
+					PeriodName: inv.PeriodName,
+					TotalPaid:  inv.TotalPaid,
+				})
+			}
+			for i := range meters {
+				if list := arrearsByMeter[meters[i].MeterID]; len(list) > 0 {
+					meters[i].Arrears = list
+				}
+			}
+		}
+		return application.OfflineBundle{
+			Organization: org,
+			Periods:      periods,
+			RateConfig:   rateCfg,
+			Zones:        zones,
+			Meters:       meters,
+		}, nil
+	})
+	if err != nil {
+		return application.OfflineBundle{}, err
 	}
-	return application.OfflineBundle{
-		Organization: org,
-		Periods:      periods,
-		RateConfig:   rateCfg,
-		Zones:        zones,
-		Meters:       meters,
-	}, nil
+	if zoneID != nil && *zoneID > 0 {
+		filtered := make([]application.WaterMeter, 0, len(bundle.Meters))
+		for _, m := range bundle.Meters {
+			if m.UndertakeZoneID == *zoneID {
+				filtered = append(filtered, m)
+			}
+		}
+		bundle.Meters = filtered
+	}
+	return bundle, nil
 }
 
 func (s *WaterBillService) ListInvoices(ctx context.Context, claims application.Claims, status string, periodID *int64) ([]application.WaterInvoice, error) {
@@ -327,7 +439,11 @@ func (s *WaterBillService) PayInvoice(ctx context.Context, claims application.Cl
 	if err != nil {
 		return application.WaterInvoice{}, err
 	}
-	return s.Repository.PayInvoice(ctx, scoped, cmd)
+	inv, err := s.Repository.PayInvoice(ctx, scoped, cmd)
+	if err == nil {
+		s.invalidateScopedBundle(scoped, inv.OrgID)
+	}
+	return inv, err
 }
 
 func (s *WaterBillService) PayInvoicesBulk(ctx context.Context, claims application.Claims, cmd application.BulkPaymentCommand) (application.PaymentBatchResult, error) {
@@ -344,7 +460,11 @@ func (s *WaterBillService) PayInvoicesBulk(ctx context.Context, claims applicati
 	if strings.TrimSpace(cmd.PaymentMethod) == "" {
 		cmd.PaymentMethod = "cash"
 	}
-	return s.Repository.PayInvoicesBulk(ctx, scoped, cmd)
+	res, err := s.Repository.PayInvoicesBulk(ctx, scoped, cmd)
+	if err == nil {
+		s.invalidateScopedBundle(scoped, res.OrgID)
+	}
+	return res, err
 }
 
 func (s *WaterBillService) CreateDebtNotice(ctx context.Context, claims application.Claims, cmd application.CreateDebtNoticeCommand) (application.DebtNotice, error) {
@@ -433,7 +553,11 @@ func (s *WaterBillService) CutMeter(ctx context.Context, claims application.Clai
 			cmd.CutBy = 1
 		}
 	}
-	return s.Repository.CutMeterByDebtNotice(ctx, scoped, id, cmd)
+	updated, err := s.Repository.CutMeterByDebtNotice(ctx, scoped, id, cmd)
+	if err == nil {
+		s.invalidateScopedBundle(scoped, updated.OrgID)
+	}
+	return updated, err
 }
 
 func (s *WaterBillService) RestoreMeter(ctx context.Context, claims application.Claims, debtNoticeID string) (application.DebtNotice, error) {
@@ -464,7 +588,11 @@ func (s *WaterBillService) RestoreMeter(ctx context.Context, claims application.
 	if uid, ok := claims.ResolvedUserID(); ok {
 		restoredBy = uid
 	}
-	return s.Repository.RestoreMeterByDebtNotice(ctx, scoped, id, restoredBy)
+	updated, err := s.Repository.RestoreMeterByDebtNotice(ctx, scoped, id, restoredBy)
+	if err == nil {
+		s.invalidateScopedBundle(scoped, updated.OrgID)
+	}
+	return updated, err
 }
 
 func (s *WaterBillService) GetLiffPortalData(ctx context.Context, lineUserID, meterNumber, houseNo string) (application.LiffResidentPortalData, error) {

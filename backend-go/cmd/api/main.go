@@ -84,6 +84,15 @@ func main() {
 	svc := services.NewWaterBillService(repo)
 	specBytes, _ := os.ReadFile(openAPIPath)
 
+	var allowedOrigins []string
+	if rawOrigins := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS")); rawOrigins != "" {
+		for _, o := range strings.Split(rawOrigins, ",") {
+			if trimmed := strings.TrimSpace(o); trimmed != "" {
+				allowedOrigins = append(allowedOrigins, trimmed)
+			}
+		}
+	}
+
 	srv := rest.NewServer(rest.ServerConfig{
 		AppEnv:           appEnv,
 		AppVersion:       appVersion,
@@ -98,6 +107,7 @@ func main() {
 		AllowDemoTokens:  !strings.EqualFold(appEnv, "production"),
 		KeycloakTokenURL: getenv("KEYCLOAK_TOKEN_URL", "http://keycloak:8080/realms/water-smart-bill/protocol/openid-connect/token"),
 		KeycloakClientID: getenv("KEYCLOAK_CLIENT_ID", "water-web"),
+		AllowedOrigins:   allowedOrigins,
 	})
 
 	srv.Server.ReadHeaderTimeout = 5 * time.Second
