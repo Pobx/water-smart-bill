@@ -195,6 +195,7 @@ erDiagram
 | `max_units` | `INTEGER` | `NULLABLE` | หน่วยสูงสุดของขั้นนี้ (`NULL` = ไม่จำกัด) |
 | `rate_per_unit` | `NUMERIC(18,4)` | `NOT NULL` | อัตราค่าน้ำต่อหน่วย (บาท / ลบ.ม.) |
 | `comment` | `TEXT` | | คำอธิบายขั้นบันได |
+| `deleted_at` | `TIMESTAMPTZ` | `NULLABLE` | วันเวลาที่ Soft Delete (ใช้คู่กับ Partial Unique Index `uq_rate_tiers_active_order (meter_type_rate_config_id, tier_order) WHERE deleted_at IS NULL` หลังลบ legacy constraint `tier_order_unique_per_config` ใน Migration 000010) |
 
 #### ตาราง `invoice_period` (รอบบิลประจำเดือน)
 | คอลัมน์ | ชนิดข้อมูล | ข้อจำกัด (Constraints) | คำอธิบาย |
@@ -353,3 +354,6 @@ erDiagram
 | 2026-11-28 | `000005_add_payment_batches_debt_notices.up.sql` | เพิ่มตาราง `payment_batches` และ `debt_notices` พร้อม RLS และเพิ่ม `batch_payment_id` บน `tw_acc_transactions` | [ADR 0011](../adr/0011-new-features-debt-incident-report-ux-fixes.md) |
 | 2026-11-28 | `000006_add_meter_status_org_threshold.up.sql` | ขยาย CHECK constraint ของ `tw_meter_infos.status` รองรับ `'disconnected'`, เพิ่ม `debt_notice_id` และเพิ่ม `organizations.overdue_threshold` (default 2) | [ADR 0011](../adr/0011-new-features-debt-incident-report-ux-fixes.md) |
 | 2026-11-28 | `000007_add_incidents.up.sql` | เพิ่มตาราง `incidents` พร้อม index `(org_id, status)` และ RLS สำหรับระบบแจ้งเหตุ GPS + รูปถ่าย | [ADR 0011](../adr/0011-new-features-debt-incident-report-ux-fixes.md) |
+| 2026-12-04 | `000008_add_org_qr_and_soft_delete.up.sql` | เพิ่มคอลัมน์ตั้งค่า QR Payment และ `payment_due_days` บน `organizations`, เพิ่ม `deleted_at` (Soft Delete) ครบทุกตารางหลัก และเพิ่ม partial unique/status indexes | [ADR 0011](../adr/0011-new-features-debt-incident-report-ux-fixes.md) |
+| 2026-12-07 | `000009_performance_indexes.up.sql` | เพิ่ม partial performance indexes บน `tw_invoice`, `tw_meter_infos`, และ `users` สำหรับ Offline Sync, Collection Report และ LINE LIFF | [ADR 0014](../adr/0014-multisite-vps-isolation-savepoint-sync-and-10s-timeout-budget.md) |
+| 2026-12-07 | `000010_integrity_sequences_and_indexes.up.sql` | ลบ legacy constraint `tier_order_unique_per_config` บน `tw_meter_type_rate_tiers` (ให้ `uq_rate_tiers_active_order` ทำงานถูกต้องเมื่อ Soft Delete), ซิงค์ Identity Sequences (`setval`) หลัง seed explicit IDs และเพิ่ม performance indexes บน `debt_notices`, `incidents`, และ `tw_meter_infos` | [ADR 0015](../adr/0015-api-reliability-concurrency-and-kvm2-hardening.md) |

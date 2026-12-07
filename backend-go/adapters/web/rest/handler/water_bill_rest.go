@@ -53,7 +53,7 @@ func MapDomainError(c echo.Context, err error) error {
 	case errors.Is(err, application.ErrConflict):
 		return WriteProblem(c, http.StatusConflict, "Conflict", err.Error())
 	default:
-		return WriteProblem(c, http.StatusInternalServerError, "Internal Server Error", err.Error())
+		return WriteProblem(c, http.StatusInternalServerError, "Internal Server Error", "internal server error")
 	}
 }
 
@@ -256,6 +256,7 @@ func (h *WaterBillRestHandler) UploadHomeownerAvatar(c echo.Context) error {
 	}
 
 	var avatarURL string
+	var savedPath string
 	fileHeader, fileErr := c.FormFile("avatar")
 	if fileErr == nil && fileHeader != nil {
 		if fileHeader.Size <= 0 || fileHeader.Size > maxAvatarUploadBytes {
@@ -280,17 +281,27 @@ func (h *WaterBillRestHandler) UploadHomeownerAvatar(c echo.Context) error {
 			return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid image MIME content type")
 		}
 
-		filename := fmt.Sprintf("user-%d-%d%s", userID, time.Now().UnixMilli(), ext)
-		destPath := filepath.Join(h.UploadDir, "avatars", filename)
-		if err := os.WriteFile(destPath, data, 0o644); err != nil {
-			return WriteProblem(c, http.StatusInternalServerError, "Storage Error", err.Error())
+		fileID, err := generateUUIDv4()
+		if err != nil {
+			return WriteProblem(c, http.StatusInternalServerError, "Storage Error", "failed to generate filename")
+		}
+		avatarsDir := filepath.Join(h.UploadDir, "avatars")
+		if err := os.MkdirAll(avatarsDir, 0o755); err != nil {
+			return WriteProblem(c, http.StatusInternalServerError, "Storage Error", "failed to prepare upload directory")
+		}
+		filename := fileID + ext
+		savedPath = filepath.Join(avatarsDir, filename)
+		if err := os.WriteFile(savedPath, data, 0o644); err != nil {
+			return WriteProblem(c, http.StatusInternalServerError, "Storage Error", "failed to store avatar")
 		}
 		avatarURL = "/uploads/avatars/" + filename
 	} else {
 		var body struct {
 			AvatarURL string `json:"avatar_url"`
 		}
-		_ = c.Bind(&body)
+		if err := c.Bind(&body); err != nil {
+			return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid JSON body")
+		}
 		if !isSafeAvatarURL(body.AvatarURL) {
 			return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid or unsafe avatar_url scheme")
 		}
@@ -299,6 +310,9 @@ func (h *WaterBillRestHandler) UploadHomeownerAvatar(c echo.Context) error {
 
 	updated, err := h.Service.UpdateHomeownerAvatar(c.Request().Context(), GetClaims(c), userID, avatarURL)
 	if err != nil {
+		if savedPath != "" {
+			_ = os.Remove(savedPath)
+		}
 		return MapDomainError(c, err)
 	}
 	return c.JSON(http.StatusOK, updated)
@@ -568,6 +582,13 @@ func (h *WaterBillRestHandler) ListInvoices(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]any{"items": items})
 }
 
+func resolveCashierID(claims application.Claims) int64 {
+	if id, ok := claims.ResolvedUserID(); ok {
+		return id
+	}
+	return 1
+}
+
 func (h *WaterBillRestHandler) PayInvoice(c echo.Context) error {
 	invID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || invID <= 0 {
@@ -576,10 +597,13 @@ func (h *WaterBillRestHandler) PayInvoice(c echo.Context) error {
 	var body struct {
 		PaymentMethod string `json:"payment_method"`
 	}
-	_ = c.Bind(&body)
-	inv, err := h.Service.PayInvoice(c.Request().Context(), GetClaims(c), application.PayWaterInvoiceCommand{
+	if err := c.Bind(&body); err != nil {
+		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid JSON body")
+	}
+	claims := GetClaims(c)
+	inv, err := h.Service.PayInvoice(c.Request().Context(), claims, application.PayWaterInvoiceCommand{
 		InvoiceID:     invID,
-		CashierID:     1,
+		CashierID:     resolveCashierID(claims),
 		PaymentMethod: body.PaymentMethod,
 	})
 	if err != nil {
@@ -609,7 +633,9 @@ func (h *WaterBillRestHandler) PayInvoicesBulk(c echo.Context) error {
 	if err != nil {
 		return MapDomainError(c, err)
 	}
-	res, err := h.Service.PayInvoicesBulk(c.Request().Context(), GetClaims(c), cmd)
+	claims := GetClaims(c)
+	cmd.CashierID = resolveCashierID(claims)
+	res, err := h.Service.PayInvoicesBulk(c.Request().Context(), claims, cmd)
 	if err != nil {
 		return MapDomainError(c, err)
 	}

@@ -37,12 +37,14 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 	}
 	httpClient := &http.Client{Timeout: 8 * time.Second}
 
-	var loginIPLimiter, loginUserLimiter *RateLimiterStore
+	var loginIPLimiter, loginUserLimiter, refreshIPLimiter *RateLimiterStore
 	if !cfg.DisableRateLimit {
 		// 1 req/s burst 10 per IP (avoids locking out coworkers on shared office NAT Wi-Fi)
 		loginIPLimiter = NewRateLimiterStore(rate.Limit(1), 10, 10*time.Minute, 5)
 		// 5 attempts/min burst 5 per (IP + username) to block targeted brute-force
 		loginUserLimiter = NewRateLimiterStore(rate.Every(12*time.Second), 5, 10*time.Minute, 15)
+		// 2 req/s burst 10 per IP for token refresh
+		refreshIPLimiter = NewRateLimiterStore(rate.Limit(2), 10, 10*time.Minute, 5)
 	}
 
 	// POST /api/v1/auth/login — Native mobile login via Keycloak Direct Grant + atomic Single-Device registration
@@ -84,6 +86,9 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 		if err != nil {
 			return handler.WriteProblem(c, http.StatusBadGateway, "Auth Service Unavailable", "ไม่สามารถเชื่อมต่อระบบยืนยันตัวตนได้ กรุณาลองใหม่อีกครั้ง")
 		}
+		if statusCode >= http.StatusInternalServerError {
+			return handler.WriteProblem(c, http.StatusBadGateway, "Auth Service Unavailable", "ระบบยืนยันตัวตนขัดข้อง กรุณาลองใหม่อีกครั้ง")
+		}
 		if statusCode == http.StatusUnauthorized || statusCode == http.StatusBadRequest || tokResp.AccessToken == "" {
 			return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง")
 		}
@@ -111,6 +116,10 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 	}, loginMiddlewares...)
 
 	// POST /api/v1/auth/refresh — Refresh tokens while enforcing single-device ownership
+	refreshMiddlewares := []echo.MiddlewareFunc{}
+	if refreshIPLimiter != nil {
+		refreshMiddlewares = append(refreshMiddlewares, refreshIPLimiter.Middleware(ClientIPKey))
+	}
 	e.POST("/api/v1/auth/refresh", func(c echo.Context) error {
 		var body struct {
 			RefreshToken string `json:"refresh_token"`
@@ -137,15 +146,21 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 		if err != nil {
 			return handler.WriteProblem(c, http.StatusBadGateway, "Auth Service Unavailable", "ไม่สามารถเชื่อมต่อระบบยืนยันตัวตนได้")
 		}
+		if statusCode >= http.StatusInternalServerError {
+			return handler.WriteProblem(c, http.StatusBadGateway, "Auth Service Unavailable", "ระบบยืนยันตัวตนขัดข้อง กรุณาลองใหม่อีกครั้ง")
+		}
 		if statusCode >= 400 || tokResp.AccessToken == "" {
 			return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่")
 		}
 
 		sub, jti := extractJWTSubAndJTI(tokResp.AccessToken)
-		if cfg.SessionRegistry != nil && sub != "" && deviceID != "" {
+		if cfg.SessionRegistry != nil && sub != "" {
 			active, verifyErr := cfg.SessionRegistry.VerifySession(c.Request().Context(), sub, deviceID)
-			if verifyErr == nil && !active {
-				// Revoked device tried to refresh -> immediately blacklist newly issued JTI and reject
+			if verifyErr != nil {
+				return handler.WriteProblem(c, http.StatusServiceUnavailable, "Service Unavailable", "ไม่สามารถตรวจสอบสถานะเซสชันได้")
+			}
+			if !active {
+				// Revoked device (or omitted X-Device-Id) tried to refresh -> immediately blacklist newly issued JTI and reject
 				if cfg.Blacklist != nil && jti != "" {
 					_ = cfg.Blacklist.RevokeToken(c.Request().Context(), jti, time.Now().Add(24*time.Hour))
 				}
@@ -154,7 +169,9 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 					"message": "บัญชีนี้ถูกเข้าสู่ระบบจากอุปกรณ์อื่น",
 				})
 			}
-			_, _ = cfg.SessionRegistry.RegisterSession(c.Request().Context(), sub, deviceID, jti, 30*24*time.Hour)
+			if deviceID != "" {
+				_, _ = cfg.SessionRegistry.RegisterSession(c.Request().Context(), sub, deviceID, jti, 30*24*time.Hour)
+			}
 		}
 
 		return c.JSON(http.StatusOK, map[string]any{
@@ -164,7 +181,7 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 			"expires_in":    tokResp.ExpiresIn,
 			"token_type":    tokResp.TokenType,
 		})
-	})
+	}, refreshMiddlewares...)
 }
 
 func callKeycloakToken(ctx context.Context, client *http.Client, tokenURL string, form url.Values) (keycloakTokenResponse, int, error) {

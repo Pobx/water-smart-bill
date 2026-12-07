@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"sync"
@@ -15,14 +16,16 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwk"
 	"github.com/lestrrat-go/jwx/v2/jws"
 	"github.com/lestrrat-go/jwx/v2/jwt"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/pobx/water-smart-bill/backend-go/application"
 )
 
 const (
-	defaultTimeout  = 5 * time.Second
-	defaultCooldown = 10 * time.Second
-	clockSkew       = 5 * time.Second
+	defaultTimeout   = 5 * time.Second
+	defaultCooldown  = 10 * time.Second
+	clockSkew        = 5 * time.Second
+	maxJWKSBodyBytes = 2 << 20 // 2 MiB
 )
 
 type Config struct {
@@ -35,11 +38,12 @@ type Config struct {
 }
 
 type Verifier struct {
-	cfg       Config
-	client    *http.Client
-	mu        sync.Mutex
-	keys      map[string]jwk.Key
-	lastFetch time.Time
+	cfg        Config
+	client     *http.Client
+	mu         sync.RWMutex
+	keys       map[string]jwk.Key
+	lastFetch  time.Time
+	fetchGroup singleflight.Group
 }
 
 func NewVerifier(cfg Config) *Verifier {
@@ -150,32 +154,51 @@ func parseOrgID(raw any) (int64, error) {
 }
 
 func (v *Verifier) keyFor(ctx context.Context, kid string) (jwk.Key, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.RLock()
 	if k, ok := v.keys[kid]; ok {
+		v.mu.RUnlock()
 		return k, nil
 	}
-	if !v.lastFetch.IsZero() && time.Since(v.lastFetch) < v.cfg.RefreshCooldown {
+	inCooldown := !v.lastFetch.IsZero() && time.Since(v.lastFetch) < v.cfg.RefreshCooldown
+	v.mu.RUnlock()
+	if inCooldown {
 		return nil, unauthorized("unknown signing key")
 	}
-	if err := v.fetchLocked(ctx); err != nil {
+
+	_, err, _ := v.fetchGroup.Do("jwks", func() (any, error) {
+		v.mu.RLock()
+		if _, ok := v.keys[kid]; ok {
+			v.mu.RUnlock()
+			return nil, nil
+		}
+		if !v.lastFetch.IsZero() && time.Since(v.lastFetch) < v.cfg.RefreshCooldown {
+			v.mu.RUnlock()
+			return nil, nil
+		}
+		v.mu.RUnlock()
+
+		return nil, v.fetchJWKS(context.WithoutCancel(ctx))
+	})
+	if err != nil {
 		return nil, err
 	}
+
+	v.mu.RLock()
 	k, ok := v.keys[kid]
+	v.mu.RUnlock()
 	if !ok {
 		return nil, unauthorized("unknown signing key")
 	}
 	return k, nil
 }
 
-func (v *Verifier) fetchLocked(ctx context.Context) error {
+func (v *Verifier) fetchJWKS(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, v.cfg.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.JWKSURL, nil)
 	if err != nil {
 		return unauthorized("jwks request: %v", err)
 	}
-	v.lastFetch = time.Now()
 	resp, err := v.client.Do(req)
 	if err != nil {
 		return unauthorized("jwks fetch: %v", err)
@@ -184,7 +207,7 @@ func (v *Verifier) fetchLocked(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return unauthorized("jwks fetch: status %d", resp.StatusCode)
 	}
-	set, err := jwk.ParseReader(resp.Body)
+	set, err := jwk.ParseReader(io.LimitReader(resp.Body, maxJWKSBodyBytes))
 	if err != nil {
 		return unauthorized("jwks parse: %v", err)
 	}
@@ -196,6 +219,9 @@ func (v *Verifier) fetchLocked(ctx context.Context) error {
 		}
 		keys[k.KeyID()] = k
 	}
+	v.mu.Lock()
 	v.keys = keys
+	v.lastFetch = time.Now()
+	v.mu.Unlock()
 	return nil
 }

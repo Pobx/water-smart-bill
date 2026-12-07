@@ -2,11 +2,13 @@ package services_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/pobx/water-smart-bill/backend-go/adapters/memory"
 	"github.com/pobx/water-smart-bill/backend-go/application"
+	"github.com/pobx/water-smart-bill/backend-go/application/ports"
 	"github.com/pobx/water-smart-bill/backend-go/application/services"
 )
 
@@ -139,5 +141,200 @@ func TestWaterBillServiceUseCases(t *testing.T) {
 	csvStr := string(csvData)
 	if !strings.Contains(csvStr, "เลขที่บิล") || !strings.Contains(csvStr, paidInv.InvoiceNo) || !strings.Contains(csvStr, "รวมทั้งสิ้น") {
 		t.Fatalf("expected valid CSV with headers and invoice row, got %s", csvStr)
+	}
+}
+
+type failingArrearsRepo struct {
+	ports.WaterBillRepositoryInterface
+	failArrears bool
+	customInvs  []application.WaterInvoice
+	getOrgCalls int
+	listMtrCalls int
+}
+
+func (r *failingArrearsRepo) GetOrganization(ctx context.Context, orgID *int64) (application.Organization, error) {
+	r.getOrgCalls++
+	return r.WaterBillRepositoryInterface.GetOrganization(ctx, orgID)
+}
+
+func (r *failingArrearsRepo) ListMeters(ctx context.Context, orgID *int64, zoneID *int64, query string) ([]application.WaterMeter, error) {
+	r.listMtrCalls++
+	return r.WaterBillRepositoryInterface.ListMeters(ctx, orgID, zoneID, query)
+}
+
+func (r *failingArrearsRepo) ListUnpaidArrearsByOrg(ctx context.Context, orgID *int64, excludePeriodID *int64) ([]application.WaterInvoice, error) {
+	if r.failArrears {
+		return nil, errors.New("db timeout")
+	}
+	return r.WaterBillRepositoryInterface.ListUnpaidArrearsByOrg(ctx, orgID, excludePeriodID)
+}
+
+func (r *failingArrearsRepo) ListInvoicesByReportFilter(ctx context.Context, orgID *int64, filter application.CollectionReportFilter) ([]application.WaterInvoice, error) {
+	if r.customInvs != nil {
+		return r.customInvs, nil
+	}
+	return r.WaterBillRepositoryInterface.ListInvoicesByReportFilter(ctx, orgID, filter)
+}
+
+func TestGetOfflineBundle_DoesNotSwallowArrearsError(t *testing.T) {
+	ctx := context.Background()
+	repo := &failingArrearsRepo{
+		WaterBillRepositoryInterface: memory.NewStore(),
+		failArrears:                  true,
+	}
+	svc := services.NewWaterBillService(repo)
+	orgID := int64(1)
+	claims := application.Claims{Roles: []string{application.RoleAdmin}, OrgID: &orgID}
+
+	if _, err := svc.GetOfflineBundle(ctx, claims, nil); err == nil {
+		t.Fatalf("expected GetOfflineBundle to return error when ListUnpaidArrearsByOrg fails")
+	}
+}
+
+func TestCacheInvalidation_UpdateRateConfigAndCreateDebtNotice(t *testing.T) {
+	ctx := context.Background()
+	repo := &failingArrearsRepo{
+		WaterBillRepositoryInterface: memory.NewStore(),
+	}
+	svc := services.NewWaterBillService(repo)
+	orgID := int64(1)
+	claims := application.Claims{Roles: []string{application.RoleAdmin}, OrgID: &orgID}
+
+	// Prime org info cache
+	if _, err := svc.GetOrganization(ctx, claims); err != nil {
+		t.Fatalf("get org: %v", err)
+	}
+	if repo.getOrgCalls != 1 {
+		t.Fatalf("expected 1 GetOrganization call, got %d", repo.getOrgCalls)
+	}
+
+	// Update rate config with new VAT -> should invalidate org:<id>:info cache
+	_, err := svc.UpdateRateConfig(ctx, claims, 1, application.UpdateRateConfigCommand{
+		ReserveFee: 10,
+		VatPercent: 10,
+		Tiers:      []application.RateTier{{TierOrder: 1, MinUnits: 1, MaxUnits: nil, RatePerUnit: 5}},
+	})
+	if err != nil {
+		t.Fatalf("update rate config: %v", err)
+	}
+	if _, err := svc.GetOrganization(ctx, claims); err != nil {
+		t.Fatalf("get org after update: %v", err)
+	}
+	if repo.getOrgCalls != 2 {
+		t.Fatalf("expected UpdateRateConfig to invalidate org:1:info cache (getOrgCalls=2), got %d", repo.getOrgCalls)
+	}
+
+	// Record an unpaid invoice so we can create a debt notice
+	inv, err := svc.RecordMeterReading(ctx, claims, application.RecordMeterReadingCommand{
+		ClientReadingID: "debt-cache-test-1",
+		InvoiceNo:       "INV-DEBT-1",
+		MeterID:         1,
+		PeriodID:        1,
+		CurrentMeter:    140,
+	})
+	if err != nil {
+		t.Fatalf("record reading: %v", err)
+	}
+
+	// Prime offline_bundle cache
+	if _, err := svc.GetOfflineBundle(ctx, claims, nil); err != nil {
+		t.Fatalf("get offline bundle: %v", err)
+	}
+	callsBefore := repo.listMtrCalls
+
+	// Create debt notice -> must invalidate offline_bundle cache
+	_, err = svc.CreateDebtNotice(ctx, claims, application.CreateDebtNoticeCommand{
+		UserID:     1,
+		InvoiceIDs: []int64{inv.ID},
+	})
+	if err != nil {
+		t.Fatalf("create debt notice: %v", err)
+	}
+	if _, err := svc.GetOfflineBundle(ctx, claims, nil); err != nil {
+		t.Fatalf("get offline bundle after debt notice: %v", err)
+	}
+	if repo.listMtrCalls <= callsBefore {
+		t.Fatalf("expected CreateDebtNotice to invalidate org:1:offline_bundle cache")
+	}
+}
+
+func TestCollectionReport_RoundingBucketingAndCSVSanitization(t *testing.T) {
+	ctx := context.Background()
+	repo := &failingArrearsRepo{
+		WaterBillRepositoryInterface: memory.NewStore(),
+		customInvs: []application.WaterInvoice{
+			{
+				ID:            1,
+				InvoiceNo:     "=CMD|' /C calc'!A0",
+				MeterID:       1,
+				WaterUsed:     1.6,
+				Paid:          10.0,
+				ReserveMeter:  10.0,
+				Vat:           1.4,
+				TotalPaid:     21.4,
+				Status:        "paid",
+				PaymentMethod: "cash",
+				ReceiptNo:     "+1234",
+			},
+			{
+				ID:            2,
+				InvoiceNo:     "@SUM(A1:A2)",
+				MeterID:       2,
+				WaterUsed:     1.6,
+				Paid:          10.0,
+				ReserveMeter:  10.0,
+				Vat:           1.4,
+				TotalPaid:     21.4,
+				Status:        "paid",
+				PaymentMethod: "promptpay",
+				ReceiptNo:     "-RCP-2",
+			},
+			{
+				ID:            3,
+				InvoiceNo:     "INV-3",
+				MeterID:       3,
+				WaterUsed:     1.6,
+				Paid:          10.0,
+				ReserveMeter:  10.0,
+				Vat:           1.4,
+				TotalPaid:     21.4,
+				Status:        "paid",
+				PaymentMethod: "cheque",
+				ReceiptNo:     "RCP-3",
+			},
+		},
+	}
+	svc := services.NewWaterBillService(repo)
+	orgID := int64(1)
+	claims := application.Claims{Roles: []string{application.RoleAdmin}, OrgID: &orgID}
+
+	report, err := svc.GetCollectionReport(ctx, claims, application.CollectionReportFilter{})
+	if err != nil {
+		t.Fatalf("get collection report: %v", err)
+	}
+	// 1.6 * 3 = 4.8 -> rounded to 5 (not truncated to 1+1+1=3)
+	if report.TotalUnitsUsed != 5 {
+		t.Fatalf("expected TotalUnitsUsed=5 (rounded from 4.8), got %d", report.TotalUnitsUsed)
+	}
+	// cheque should not be misclassified as promptpay
+	if report.TotalPromptPay != 21.4 {
+		t.Fatalf("expected TotalPromptPay=21.4, got %.2f", report.TotalPromptPay)
+	}
+	if report.TotalCash != 21.4 {
+		t.Fatalf("expected TotalCash=21.4, got %.2f", report.TotalCash)
+	}
+
+	csvBytes, err := svc.ExportCollectionReportCSV(ctx, claims, application.CollectionReportFilter{})
+	if err != nil {
+		t.Fatalf("export csv: %v", err)
+	}
+	csvStr := string(csvBytes)
+	for _, unsafe := range []string{"\"=CMD", ",=CMD", ",+1234", ",@SUM", ",-RCP-2"} {
+		if strings.Contains(csvStr, unsafe) {
+			t.Fatalf("CSV contains unsanitized formula cell %q:\n%s", unsafe, csvStr)
+		}
+	}
+	if !strings.Contains(csvStr, "'=CMD") || !strings.Contains(csvStr, "'+1234") || !strings.Contains(csvStr, "'@SUM") || !strings.Contains(csvStr, "'-RCP-2") {
+		t.Fatalf("expected formula cells to be prefixed with single quote:\n%s", csvStr)
 	}
 }

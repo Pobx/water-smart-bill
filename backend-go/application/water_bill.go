@@ -233,14 +233,19 @@ type SaveRateConfigCommand struct {
 	Tiers         []RateTier `json:"tiers"`
 }
 
+func isFiniteFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func (cmd SaveRateConfigCommand) IsValid() (bool, error) {
-	if len(cmd.Tiers) == 0 || cmd.ReserveFee < 0 || cmd.VatPercent < 0 {
-		return false, ErrBadRequest
+	if !isFiniteFloat(cmd.ReserveFee) || cmd.ReserveFee < 0 {
+		return false, fmt.Errorf("%w: reserve_fee must be >= 0", ErrBadRequest)
 	}
-	for _, t := range cmd.Tiers {
-		if t.RatePerUnit < 0 || t.TierOrder <= 0 {
-			return false, ErrBadRequest
-		}
+	if !isFiniteFloat(cmd.VatPercent) || cmd.VatPercent < 0 || cmd.VatPercent > 100 {
+		return false, fmt.Errorf("%w: vat must be between 0 and 100", ErrBadRequest)
+	}
+	if _, err := ValidateRateTiers(cmd.Tiers); err != nil {
+		return false, err
 	}
 	return true, nil
 }
@@ -314,10 +319,10 @@ func ValidateRateTiers(tiers []RateTier) ([]RateTier, error) {
 }
 
 func (cmd UpdateRateConfigCommand) IsValid() (bool, error) {
-	if cmd.VatPercent < 0 || cmd.VatPercent > 100 {
+	if !isFiniteFloat(cmd.VatPercent) || cmd.VatPercent < 0 || cmd.VatPercent > 100 {
 		return false, fmt.Errorf("%w: vat must be between 0 and 100", ErrBadRequest)
 	}
-	if cmd.ReserveFee < 0 {
+	if !isFiniteFloat(cmd.ReserveFee) || cmd.ReserveFee < 0 {
 		return false, fmt.Errorf("%w: reserve_fee must be >= 0", ErrBadRequest)
 	}
 	if _, err := ValidateRateTiers(cmd.Tiers); err != nil {
@@ -372,15 +377,19 @@ func CalculateProgressiveWaterBill(unitsUsed float64, tiers []RateTier, reserveF
 			break
 		}
 		var tierCapacity float64
-		if tier.MaxUnits == nil || *tier.MaxUnits <= 0 {
+		if tier.MaxUnits == nil {
 			tierCapacity = remaining
+		} else if *tier.MaxUnits <= 0 {
+			tierCapacity = 0
 		} else {
 			bandWidth := float64(*tier.MaxUnits) - prevMax
 			if bandWidth < 0 {
 				bandWidth = 0
 			}
 			tierCapacity = math.Min(remaining, bandWidth)
-			prevMax = float64(*tier.MaxUnits)
+			if float64(*tier.MaxUnits) > prevMax {
+				prevMax = float64(*tier.MaxUnits)
+			}
 		}
 		charge += tierCapacity * tier.RatePerUnit
 		remaining -= tierCapacity
@@ -559,7 +568,7 @@ type RecordMeterReadingCommand struct {
 }
 
 func (cmd RecordMeterReadingCommand) IsValid() (bool, error) {
-	if cmd.MeterID <= 0 || cmd.PeriodID <= 0 || cmd.CurrentMeter < 0 {
+	if cmd.MeterID <= 0 || cmd.PeriodID <= 0 || !isFiniteFloat(cmd.CurrentMeter) || cmd.CurrentMeter < 0 {
 		return false, ErrBadRequest
 	}
 	if strings.TrimSpace(cmd.InvoiceNo) == "" {
@@ -657,7 +666,7 @@ func (cmd BulkPaymentCommand) IsValid() (bool, error) {
 		}
 		seen[id] = struct{}{}
 	}
-	if cmd.Amount <= 0 {
+	if !isFiniteFloat(cmd.Amount) || cmd.Amount <= 0 {
 		return false, fmt.Errorf("%w: amount must be > 0", ErrBadRequest)
 	}
 	batchID := strings.TrimSpace(cmd.BatchID)
@@ -754,7 +763,7 @@ type CutMeterCommand struct {
 }
 
 func (cmd CutMeterCommand) IsValid() (bool, error) {
-	if cmd.MeterReading < 0 {
+	if !isFiniteFloat(cmd.MeterReading) || cmd.MeterReading < 0 {
 		return false, fmt.Errorf("%w: meter_reading must be >= 0", ErrBadRequest)
 	}
 	return true, nil
@@ -780,12 +789,11 @@ var digitPattern = regexp.MustCompile(`\d+(?:\.\d+)?`)
 func ParseMeterOCRReading(rawHint string, lastMeter float64) (MeterOCRResult, error) {
 	matches := digitPattern.FindAllString(rawHint, -1)
 	if len(matches) == 0 {
-		nextVal := lastMeter + 15
-		digits := strconv.FormatFloat(nextVal, 'f', 0, 64)
 		return MeterOCRResult{
-			Digits:     digits,
-			Reading:    nextVal,
-			Confidence: 94.5,
+			Digits:     "",
+			Reading:    0,
+			Confidence: 0,
+			Warning:    "ไม่พบตัวเลขหน้าปัดมิเตอร์จากภาพ กรุณากรอกเลขมิเตอร์ด้วยตนเอง",
 		}, nil
 	}
 

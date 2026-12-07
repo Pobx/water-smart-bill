@@ -294,20 +294,68 @@ func NewStore() *Store {
 	return s
 }
 
-func (s *Store) GetOrganization(_ context.Context, _ *int64) (application.Organization, error) {
+func cloneRateConfig(rc application.MeterRateConfig) application.MeterRateConfig {
+	out := rc
+	if rc.Tiers != nil {
+		out.Tiers = make([]application.RateTier, len(rc.Tiers))
+		for i, t := range rc.Tiers {
+			out.Tiers[i] = t
+			if t.MaxUnits != nil {
+				v := *t.MaxUnits
+				out.Tiers[i].MaxUnits = &v
+			}
+		}
+	}
+	return out
+}
+
+func cloneZone(z application.Zone) application.Zone {
+	out := z
+	if z.Subzones != nil {
+		out.Subzones = make([]application.Subzone, len(z.Subzones))
+		copy(out.Subzones, z.Subzones)
+	}
+	return out
+}
+
+func cloneDebtNotice(n application.DebtNotice) application.DebtNotice {
+	out := n
+	if n.InvoiceIDs != nil {
+		out.InvoiceIDs = make([]int64, len(n.InvoiceIDs))
+		copy(out.InvoiceIDs, n.InvoiceIDs)
+	}
+	return out
+}
+
+func (s *Store) GetOrganization(_ context.Context, orgID *int64) (application.Organization, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if orgID != nil && *orgID > 0 && s.org.ID != *orgID {
+		return application.Organization{}, application.ErrNotFound
+	}
 	return s.org, nil
 }
 
-func (s *Store) UpsertOrganization(_ context.Context, _ int64, cmd application.UpsertOrganizationCommand) (application.Organization, error) {
+func (s *Store) UpsertOrganization(_ context.Context, orgID int64, cmd application.UpsertOrganizationCommand) (application.Organization, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if orgID > 0 && s.org.ID != orgID {
+		return application.Organization{}, application.ErrNotFound
+	}
 	s.org.Code = strings.TrimSpace(cmd.Code)
 	s.org.Name = strings.TrimSpace(cmd.Name)
 	s.org.Address = strings.TrimSpace(cmd.Address)
 	if cmd.TambonID > 0 {
 		s.org.TambonID = cmd.TambonID
+	}
+	if cmd.DistrictID > 0 {
+		s.org.DistrictID = cmd.DistrictID
+	}
+	if cmd.ProvinceID > 0 {
+		s.org.ProvinceID = cmd.ProvinceID
+	}
+	if strings.TrimSpace(cmd.Zipcode) != "" {
+		s.org.Zipcode = strings.TrimSpace(cmd.Zipcode)
 	}
 	if cmd.Phone != "" {
 		s.org.Phone = cmd.Phone
@@ -331,6 +379,9 @@ func (s *Store) UpsertOrganization(_ context.Context, _ int64, cmd application.U
 	} else if s.org.PaymentDueDays <= 0 {
 		s.org.PaymentDueDays = 15
 	}
+	if cmd.OverdueThreshold > 0 {
+		s.org.OverdueThreshold = cmd.OverdueThreshold
+	}
 	if cmd.HeadName != "" {
 		s.org.HeadName = cmd.HeadName
 	}
@@ -343,7 +394,7 @@ func (s *Store) UpsertOrganization(_ context.Context, _ int64, cmd application.U
 	if cmd.MeterPrefix != "" {
 		s.org.MeterPrefix = cmd.MeterPrefix
 	}
-	if cmd.VatRate > 0 {
+	if cmd.VatRate >= 0 {
 		s.org.VatRate = cmd.VatRate
 	}
 	return s.org, nil
@@ -357,11 +408,16 @@ func (s *Store) ListTambons(_ context.Context) ([]application.TambonInfo, error)
 	return out, nil
 }
 
-func (s *Store) ListZones(_ context.Context, _ *int64) ([]application.Zone, error) {
+func (s *Store) ListZones(_ context.Context, orgID *int64) ([]application.Zone, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]application.Zone, len(s.zones))
-	copy(out, s.zones)
+	out := make([]application.Zone, 0, len(s.zones))
+	for _, z := range s.zones {
+		if orgID != nil && *orgID > 0 && z.OrgID != *orgID {
+			continue
+		}
+		out = append(out, cloneZone(z))
+	}
 	return out, nil
 }
 
@@ -423,15 +479,18 @@ func (s *Store) CreateZone(_ context.Context, orgID int64, cmd application.Creat
 		},
 	}
 	s.zones = append(s.zones, z)
-	return z, nil
+	return cloneZone(z), nil
 }
 
-func (s *Store) ListHomeowners(_ context.Context, _ *int64, query string) ([]application.HomeownerUser, error) {
+func (s *Store) ListHomeowners(_ context.Context, orgID *int64, query string) ([]application.HomeownerUser, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []application.HomeownerUser
 	for _, u := range s.homeowners {
+		if orgID != nil && *orgID > 0 && u.OrgID != *orgID {
+			continue
+		}
 		u.AvatarURL = application.ResolveAvatarURL(u.ImageURL, u.FirstName, u.LastName)
 		if q == "" ||
 			strings.Contains(strings.ToLower(u.FirstName), q) ||
@@ -512,10 +571,13 @@ func (s *Store) CreateHomeowner(_ context.Context, orgID int64, cmd application.
 	return u, nil
 }
 
-func (s *Store) UpdateHomeownerAvatar(_ context.Context, _ *int64, userID int64, avatarURL string) (application.HomeownerUser, error) {
+func (s *Store) UpdateHomeownerAvatar(_ context.Context, orgID *int64, userID int64, avatarURL string) (application.HomeownerUser, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.homeowners {
+		if orgID != nil && *orgID > 0 && s.homeowners[i].OrgID != *orgID {
+			continue
+		}
 		if s.homeowners[i].ID == userID {
 			s.homeowners[i].ImageURL = strings.TrimSpace(avatarURL)
 			s.homeowners[i].AvatarURL = application.ResolveAvatarURL(avatarURL, s.homeowners[i].FirstName, s.homeowners[i].LastName)
@@ -525,24 +587,31 @@ func (s *Store) UpdateHomeownerAvatar(_ context.Context, _ *int64, userID int64,
 	return application.HomeownerUser{}, application.ErrNotFound
 }
 
-func (s *Store) GetActiveRateConfig(_ context.Context, _ *int64) (application.MeterRateConfig, error) {
+func (s *Store) GetActiveRateConfig(_ context.Context, orgID *int64) (application.MeterRateConfig, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.rateConfig, nil
+	if orgID != nil && *orgID > 0 && s.rateConfig.OrgID != *orgID {
+		return application.MeterRateConfig{}, application.ErrNotFound
+	}
+	return cloneRateConfig(s.rateConfig), nil
 }
 
-func (s *Store) SaveRateConfig(_ context.Context, _ int64, cmd application.SaveRateConfigCommand) (application.MeterRateConfig, error) {
+func (s *Store) SaveRateConfig(_ context.Context, orgID int64, cmd application.SaveRateConfigCommand) (application.MeterRateConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if orgID > 0 && s.rateConfig.OrgID != orgID {
+		return application.MeterRateConfig{}, application.ErrForbidden
+	}
 	if strings.TrimSpace(cmd.MeterTypeName) != "" {
 		s.rateConfig.MeterTypeName = strings.TrimSpace(cmd.MeterTypeName)
 	}
 	s.rateConfig.ReserveFee = cmd.ReserveFee
 	s.rateConfig.VatPercent = cmd.VatPercent
+	s.org.VatRate = cmd.VatPercent
 	tiers := make([]application.RateTier, len(cmd.Tiers))
 	copy(tiers, cmd.Tiers)
 	s.rateConfig.Tiers = tiers
-	return s.rateConfig, nil
+	return cloneRateConfig(s.rateConfig), nil
 }
 
 func (s *Store) UpdateRateConfig(_ context.Context, orgID *int64, configID int64, cmd application.UpdateRateConfigCommand) (application.MeterRateConfig, error) {
@@ -574,14 +643,19 @@ func (s *Store) UpdateRateConfig(_ context.Context, orgID *int64, configID int64
 	tiers := make([]application.RateTier, len(cmd.Tiers))
 	copy(tiers, cmd.Tiers)
 	s.rateConfig.Tiers = tiers
-	return s.rateConfig, nil
+	return cloneRateConfig(s.rateConfig), nil
 }
 
-func (s *Store) ListPeriods(_ context.Context, _ *int64) ([]application.InvoicePeriod, error) {
+func (s *Store) ListPeriods(_ context.Context, orgID *int64) ([]application.InvoicePeriod, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]application.InvoicePeriod, len(s.periods))
-	copy(out, s.periods)
+	out := make([]application.InvoicePeriod, 0, len(s.periods))
+	for _, p := range s.periods {
+		if orgID != nil && *orgID > 0 && p.OrgID != *orgID {
+			continue
+		}
+		out = append(out, p)
+	}
 	return out, nil
 }
 
@@ -610,12 +684,15 @@ func (s *Store) CreatePeriod(_ context.Context, orgID int64, cmd application.Cre
 	return p, nil
 }
 
-func (s *Store) ListMeters(_ context.Context, _ *int64, zoneID *int64, query string) ([]application.WaterMeter, error) {
+func (s *Store) ListMeters(_ context.Context, orgID *int64, zoneID *int64, query string) ([]application.WaterMeter, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []application.WaterMeter
 	for _, m := range s.meters {
+		if orgID != nil && *orgID > 0 && m.OrgID != *orgID {
+			continue
+		}
 		if zoneID != nil && *zoneID > 0 && m.UndertakeZoneID != *zoneID {
 			continue
 		}
@@ -674,6 +751,11 @@ func (s *Store) CreateMeter(_ context.Context, orgID int64, cmd application.Crea
 		subzoneName = "สายจดที่ 1 (คุ้มวัดเหนือ)"
 	}
 
+	meterTypeID := cmd.MeterTypeID
+	if meterTypeID <= 0 {
+		meterTypeID = 1
+	}
+
 	m := application.WaterMeter{
 		MeterID:            id,
 		OrgID:              orgID,
@@ -689,7 +771,7 @@ func (s *Store) CreateMeter(_ context.Context, orgID int64, cmd application.Crea
 		ZoneName:           zoneName,
 		UndertakeSubzoneID: subID,
 		SubzoneName:        subzoneName,
-		MeterTypeID:        1,
+		MeterTypeID:        meterTypeID,
 		MeterTypeName:      s.rateConfig.MeterTypeName,
 		Status:             "active",
 		OweCount:           0,
@@ -707,10 +789,26 @@ func (s *Store) RecordMeterReading(_ context.Context, orgID int64, _ int64, cmd 
 	clientID := strings.TrimSpace(cmd.ClientReadingID)
 	if clientID != "" {
 		for _, existing := range s.invoices {
-			if existing.ClientReadingID == clientID {
+			if existing.ClientReadingID == clientID && (orgID == 0 || existing.OrgID == orgID) {
 				return existing, nil
 			}
 		}
+	}
+
+	var periodFound bool
+	var periodName string
+	for _, p := range s.periods {
+		if p.ID == cmd.PeriodID && (orgID == 0 || p.OrgID == orgID) {
+			if !strings.EqualFold(strings.TrimSpace(p.Status), "active") {
+				return application.WaterInvoice{}, fmt.Errorf("%w: billing period %d is not active", application.ErrConflict, cmd.PeriodID)
+			}
+			periodFound = true
+			periodName = p.PeriodName
+			break
+		}
+	}
+	if !periodFound {
+		return application.WaterInvoice{}, fmt.Errorf("%w: billing period %d not found", application.ErrNotFound, cmd.PeriodID)
 	}
 
 	meterIdx := -1
@@ -729,23 +827,10 @@ func (s *Store) RecordMeterReading(_ context.Context, orgID int64, _ int64, cmd 
 	}
 
 	unitsUsed := math.Max(0, cmd.CurrentMeter-meter.LastMeterRecording)
-	reserveFee := cmd.ReserveFee
-	if reserveFee <= 0 {
-		reserveFee = s.rateConfig.ReserveFee
-	}
-	vatPct := cmd.VatPercent
-	if vatPct <= 0 {
-		vatPct = s.rateConfig.VatPercent
-	}
+	// Always use authoritative org rate configuration; never allow client override of ReserveFee or VatPercent.
+	reserveFee := s.rateConfig.ReserveFee
+	vatPct := s.rateConfig.VatPercent
 	bill := application.CalculateProgressiveWaterBill(unitsUsed, s.rateConfig.Tiers, reserveFee, vatPct)
-
-	periodName := "11/2569"
-	for _, p := range s.periods {
-		if p.ID == cmd.PeriodID {
-			periodName = p.PeriodName
-			break
-		}
-	}
 
 	recordedAt := strings.TrimSpace(cmd.RecordedAt)
 	if recordedAt == "" {
@@ -897,12 +982,15 @@ func (s *Store) ListReadings(_ context.Context, orgID *int64, filter application
 	return append(recordedItems, pendingItems...), nil
 }
 
-func (s *Store) ListInvoices(_ context.Context, _ *int64, status string, periodID *int64) ([]application.WaterInvoice, error) {
+func (s *Store) ListInvoices(_ context.Context, orgID *int64, status string, periodID *int64) ([]application.WaterInvoice, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	st := strings.ToLower(strings.TrimSpace(status))
 	var out []application.WaterInvoice
 	for _, inv := range s.invoices {
+		if orgID != nil && *orgID > 0 && inv.OrgID != *orgID {
+			continue
+		}
 		if st != "" && strings.ToLower(inv.Status) != st {
 			continue
 		}
@@ -1024,11 +1112,18 @@ func (s *Store) ListInvoicesByReportFilter(_ context.Context, orgID *int64, filt
 	return out, nil
 }
 
-func (s *Store) PayInvoice(_ context.Context, _ *int64, cmd application.PayWaterInvoiceCommand) (application.WaterInvoice, error) {
+func (s *Store) PayInvoice(_ context.Context, orgID *int64, cmd application.PayWaterInvoiceCommand) (application.WaterInvoice, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.invoices {
 		if s.invoices[i].ID == cmd.InvoiceID {
+			if orgID != nil && *orgID > 0 && s.invoices[i].OrgID != *orgID {
+				return application.WaterInvoice{}, application.ErrNotFound
+			}
+			st := strings.ToLower(strings.TrimSpace(s.invoices[i].Status))
+			if st != "invoice" && st != "owe" {
+				return application.WaterInvoice{}, fmt.Errorf("%w: invoice %d is already paid or not payable", application.ErrConflict, cmd.InvoiceID)
+			}
 			s.invoices[i].Status = "paid"
 			method := strings.TrimSpace(cmd.PaymentMethod)
 			if method == "" {
@@ -1039,7 +1134,7 @@ func (s *Store) PayInvoice(_ context.Context, _ *int64, cmd application.PayWater
 			s.invoices[i].PaidAt = time.Now().Format(time.RFC3339)
 			s.invoices[i].ReceiptNo = fmt.Sprintf("RC-%s-%04d", time.Now().Format("200601"), s.invoices[i].ID)
 			for mIdx := range s.meters {
-				if s.meters[mIdx].MeterID == s.invoices[i].MeterID && s.meters[mIdx].OweCount > 0 {
+				if s.meters[mIdx].MeterID == s.invoices[i].MeterID && s.meters[mIdx].OrgID == s.invoices[i].OrgID && s.meters[mIdx].OweCount > 0 {
 					s.meters[mIdx].OweCount--
 				}
 			}
@@ -1274,7 +1369,7 @@ func (s *Store) InsertDebtNotice(_ context.Context, orgID *int64, cmd applicatio
 		CreatedAt:          now,
 	}
 	s.debtNotices = append([]application.DebtNotice{notice}, s.debtNotices...)
-	return notice, nil
+	return cloneDebtNotice(notice), nil
 }
 
 func (s *Store) FindDebtNotices(_ context.Context, orgID *int64, filter application.DebtNoticeFilter) ([]application.DebtNotice, error) {
@@ -1293,7 +1388,7 @@ func (s *Store) FindDebtNotices(_ context.Context, orgID *int64, filter applicat
 		if filter.UserID != nil && n.UserID != *filter.UserID {
 			continue
 		}
-		out = append(out, n)
+		out = append(out, cloneDebtNotice(n))
 	}
 	return out, nil
 }
@@ -1310,7 +1405,7 @@ func (s *Store) FindDebtNoticeByID(_ context.Context, orgID *int64, id string) (
 		if orgID != nil && n.OrgID != *orgID {
 			return application.DebtNotice{}, fmt.Errorf("%w: debt notice not found", application.ErrNotFound)
 		}
-		return n, nil
+		return cloneDebtNotice(n), nil
 	}
 	return application.DebtNotice{}, fmt.Errorf("%w: debt notice not found", application.ErrNotFound)
 }
@@ -1358,7 +1453,7 @@ func (s *Store) CutMeterByDebtNotice(_ context.Context, orgID *int64, id string,
 		}
 	}
 
-	return s.debtNotices[idx], nil
+	return cloneDebtNotice(s.debtNotices[idx]), nil
 }
 
 func (s *Store) RestoreMeterByDebtNotice(_ context.Context, orgID *int64, id string, restoredBy int64) (application.DebtNotice, error) {
@@ -1415,7 +1510,7 @@ func (s *Store) RestoreMeterByDebtNotice(_ context.Context, orgID *int64, id str
 		}
 	}
 
-	return s.debtNotices[idx], nil
+	return cloneDebtNotice(s.debtNotices[idx]), nil
 }
 
 func (s *Store) InsertIncident(_ context.Context, orgID int64, reporterUserID int64, cmd application.CreateIncidentCommand) (application.Incident, error) {

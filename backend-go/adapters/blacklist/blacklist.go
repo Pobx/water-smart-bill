@@ -52,9 +52,18 @@ func NewStoreWithOptions(opts Options) *Store {
 	}
 }
 
+const maxMemEntries = 10000
+
 func (s *Store) Close() error {
 	if s.client != nil {
 		return s.client.Close()
+	}
+	return nil
+}
+
+func (s *Store) Ping(ctx context.Context) error {
+	if s.client != nil {
+		return s.client.Ping(ctx).Err()
 	}
 	return nil
 }
@@ -74,14 +83,35 @@ func (s *Store) RevokeToken(ctx context.Context, jti string, expiresAt time.Time
 	}
 	effectiveTTL := time.Duration(seconds) * time.Second
 
-	s.mu.Lock()
-	s.mem[trimmed] = time.Now().Add(effectiveTTL)
-	s.mu.Unlock()
-
 	if s.client != nil {
 		key := "blacklist:jwt:" + trimmed
-		_ = s.client.SetEx(ctx, key, "1", effectiveTTL).Err()
+		return s.client.SetEx(ctx, key, "1", effectiveTTL).Err()
 	}
+
+	now := time.Now()
+	s.mu.Lock()
+	if len(s.mem) >= maxMemEntries {
+		for k, exp := range s.mem {
+			if now.After(exp) {
+				delete(s.mem, k)
+			}
+		}
+		if len(s.mem) >= maxMemEntries {
+			evictTarget := maxMemEntries / 10
+			if evictTarget < 1 {
+				evictTarget = 1
+			}
+			for k := range s.mem {
+				delete(s.mem, k)
+				evictTarget--
+				if evictTarget <= 0 {
+					break
+				}
+			}
+		}
+	}
+	s.mem[trimmed] = now.Add(effectiveTTL)
+	s.mu.Unlock()
 	return nil
 }
 
@@ -93,9 +123,11 @@ func (s *Store) IsRevoked(ctx context.Context, jti string) (bool, error) {
 
 	if s.client != nil {
 		key := "blacklist:jwt:" + trimmed
-		if count, err := s.client.Exists(ctx, key).Result(); err == nil && count > 0 {
-			return true, nil
+		count, err := s.client.Exists(ctx, key).Result()
+		if err != nil {
+			return false, err
 		}
+		return count > 0, nil
 	}
 
 	s.mu.RLock()
@@ -106,7 +138,9 @@ func (s *Store) IsRevoked(ctx context.Context, jti string) (bool, error) {
 	}
 	if time.Now().After(exp) {
 		s.mu.Lock()
-		delete(s.mem, trimmed)
+		if cur, still := s.mem[trimmed]; still && time.Now().After(cur) {
+			delete(s.mem, trimmed)
+		}
 		s.mu.Unlock()
 		return false, nil
 	}

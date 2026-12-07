@@ -1,9 +1,13 @@
 package dto
 
 import (
+	"fmt"
+
 	"github.com/labstack/echo/v4"
 	"github.com/pobx/water-smart-bill/backend-go/application"
 )
+
+const MaxOfflineSyncBatchSize = 100
 
 type UpsertOrganizationDTO struct {
 	Code        string  `json:"org_code"`
@@ -372,6 +376,9 @@ func (d *OfflineSyncBatchDTO) Bind(c echo.Context) error {
 }
 
 func (d *OfflineSyncBatchDTO) ConvertToEntity() (application.OfflineSyncBatchCommand, error) {
+	if len(d.Readings) > MaxOfflineSyncBatchSize {
+		return application.OfflineSyncBatchCommand{}, fmt.Errorf("%w: readings batch exceeds maximum of %d items", application.ErrBadRequest, MaxOfflineSyncBatchSize)
+	}
 	cmds := make([]application.RecordMeterReadingCommand, 0, len(d.Readings))
 	for _, item := range d.Readings {
 		cmd, err := item.ConvertToEntity()
@@ -439,7 +446,6 @@ func (d *BulkPaymentDTO) ConvertToEntity() (application.BulkPaymentCommand, erro
 		InvoiceIDs:    d.InvoiceIDs,
 		Amount:        d.Amount,
 		BatchID:       d.BatchID,
-		CashierID:     1,
 		PaymentMethod: d.PaymentMethod,
 	}
 	if _, err := cmd.IsValid(); err != nil {

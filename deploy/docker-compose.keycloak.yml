@@ -14,6 +14,12 @@ services:
     image: quay.io/keycloak/keycloak:26.0
     container_name: wsbill-keycloak
     restart: unless-stopped
+    mem_limit: 2048m
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     command: ["start"]
     environment:
       KC_DB: postgres

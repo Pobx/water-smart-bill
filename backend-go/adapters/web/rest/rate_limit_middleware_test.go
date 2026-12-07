@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -61,5 +62,50 @@ func TestCORS_StrictAllowedOriginsInProduction(t *testing.T) {
 	srv.ServeHTTP(recEvil, reqEvil)
 	if got := recEvil.Header().Get("Access-Control-Allow-Origin"); got != "" {
 		t.Fatalf("expected empty Access-Control-Allow-Origin for untrusted origin, got %q", got)
+	}
+}
+
+func TestCORS_ProductionEmptyOriginsDeniesAllInsteadOfWildcard(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		env     string
+		origins []string
+	}{
+		{name: "production nil origins", env: "production", origins: nil},
+		{name: "prod whitespace origins", env: "prod", origins: []string{"  ", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(ServerConfig{
+				AppEnv:         tc.env,
+				AllowedOrigins: tc.origins,
+			})
+			req := httptest.NewRequest(http.MethodOptions, "/healthz", nil)
+			req.Header.Set("Origin", "https://evil.example.com")
+			req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+				t.Fatalf("expected empty Access-Control-Allow-Origin in prod with empty config, got %q", got)
+			}
+		})
+	}
+}
+
+func TestRateLimiterStore_BatchEvictsOldestAtMaxKeys(t *testing.T) {
+	store := NewRateLimiterStore(rate.Limit(10), 10, time.Hour, 5)
+	store.maxKeys = 100
+
+	for i := 0; i < 100; i++ {
+		store.Allow(fmt.Sprintf("k-%d", i))
+	}
+	// Inserting the 101st key should trigger batch eviction (at least 10% = 10 keys removed)
+	store.Allow("k-trigger")
+
+	store.mu.Lock()
+	size := len(store.entries)
+	store.mu.Unlock()
+
+	if size > 92 {
+		t.Fatalf("expected batch eviction (~10%%) to bring map size <= 92, got %d", size)
 	}
 }

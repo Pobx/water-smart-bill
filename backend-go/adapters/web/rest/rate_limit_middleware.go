@@ -2,6 +2,7 @@ package rest
 
 import (
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,11 +67,28 @@ func (s *RateLimiterStore) Allow(key string) bool {
 			}
 		}
 		if len(s.entries) >= s.maxKeys {
-			for k := range s.entries {
-				delete(s.entries, k)
-				if len(s.entries) < s.maxKeys {
-					break
-				}
+			// Batch-evict the oldest 10% of entries so subsequent insertions are O(1) amortized
+			// and active victims are not randomly evicted on every new key.
+			evictCount := s.maxKeys / 10
+			if evictCount < 1 {
+				evictCount = 1
+			}
+			type kv struct {
+				key      string
+				lastSeen time.Time
+			}
+			snapshot := make([]kv, 0, len(s.entries))
+			for k, e := range s.entries {
+				snapshot = append(snapshot, kv{key: k, lastSeen: e.lastSeen})
+			}
+			sort.Slice(snapshot, func(i, j int) bool {
+				return snapshot[i].lastSeen.Before(snapshot[j].lastSeen)
+			})
+			if evictCount > len(snapshot) {
+				evictCount = len(snapshot)
+			}
+			for i := 0; i < evictCount; i++ {
+				delete(s.entries, snapshot[i].key)
 			}
 		}
 		s.lastSweep = now

@@ -2,12 +2,15 @@ package cache
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 )
+
+const defaultSingleflightTimeout = 5 * time.Second
 
 type entry struct {
 	val       any
@@ -52,30 +55,41 @@ func GetOrLoad[T any](
 		if typed, castOK := v.(T); castOK {
 			return typed, nil
 		}
+		var zero T
+		return zero, fmt.Errorf("cache type mismatch for key %q: got %T, want %T", key, v, zero)
 	}
 
-	raw, err, _ := c.sf.Do(key, func() (any, error) {
+	ch := c.sf.DoChan(key, func() (any, error) {
 		// Re-check cache after winning singleflight in case another call just populated it.
 		if v, ok := c.get(key); ok {
 			return v, nil
 		}
-		loaded, loadErr := loader(ctx)
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultSingleflightTimeout)
+		defer cancel()
+		loaded, loadErr := loader(loadCtx)
 		if loadErr != nil {
 			return nil, loadErr
 		}
 		c.set(key, loaded, ttl)
 		return loaded, nil
 	})
-	if err != nil {
+
+	select {
+	case <-ctx.Done():
 		var zero T
-		return zero, err
+		return zero, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			var zero T
+			return zero, res.Err
+		}
+		typed, ok := res.Val.(T)
+		if !ok {
+			var zero T
+			return zero, fmt.Errorf("cache type mismatch for key %q: got %T, want %T", key, res.Val, zero)
+		}
+		return typed, nil
 	}
-	typed, ok := raw.(T)
-	if !ok {
-		var zero T
-		return zero, nil
-	}
-	return typed, nil
 }
 
 func (c *OrgCache) get(key string) (any, bool) {
