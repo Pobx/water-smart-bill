@@ -27,6 +27,30 @@ class _ThrowingPinKeyValueStore implements PinKeyValueStore {
   }
 }
 
+class _ThrowingWritePinKeyValueStore implements PinKeyValueStore {
+  final Map<String, String> _data = {};
+  bool failWrite = true;
+
+  @override
+  Future<String?> read(String key) async => _data[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (failWrite) {
+      throw PlatformException(
+        code: 'write_error',
+        message: 'Android Keystore write failed',
+      );
+    }
+    _data[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _data.remove(key);
+  }
+}
+
 void main() {
   group('PinStorageService', () {
     test('stores salted SHA-256 hash (never plaintext) and verifies PIN',
@@ -78,6 +102,20 @@ void main() {
       expect(result.lockedOut, isTrue);
       expect(result.remainingAttempts, 0);
       expect(throwingStore.deleteCount, greaterThanOrEqualTo(1));
+    });
+
+    test('verifyPin handles PlatformException on failed-attempt write gracefully',
+        () async {
+      final store = _ThrowingWritePinKeyValueStore()..failWrite = false;
+      final service = PinStorageService(store: store, maxAttempts: 5);
+      await service.setPin('123456');
+
+      store.failWrite = true;
+      final result = await service.verifyPin('000000');
+
+      expect(result.verified, isFalse);
+      expect(result.lockedOut, isFalse);
+      expect(result.remainingAttempts, 4);
     });
   });
 
@@ -191,6 +229,37 @@ void main() {
       }
       await tester.pumpAndSettle();
       expect(unlocked, isTrue);
+    });
+
+    testWidgets(
+        'PinSetupScreen catches Keystore write error and displays Thai error feedback',
+        (tester) async {
+      final store = _ThrowingWritePinKeyValueStore()..failWrite = true;
+      final service = PinStorageService(store: store);
+      var completed = false;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [pinStorageServiceProvider.overrideWithValue(service)],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: PinSetupScreen(onCompleted: () => completed = true),
+          ),
+        ),
+      );
+
+      for (final d in ['1', '2', '3', '4', '5', '6']) {
+        await tester.tap(find.byKey(Key('pin_key_$d')));
+        await tester.pump();
+      }
+      for (final d in ['1', '2', '3', '4', '5', '6']) {
+        await tester.tap(find.byKey(Key('pin_key_$d')));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+
+      expect(completed, isFalse);
+      expect(find.textContaining('ไม่สามารถบันทึกรหัส PIN'), findsOneWidget);
     });
   });
 }

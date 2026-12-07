@@ -173,6 +173,14 @@ final class NetworkOfflineFailure extends AuthFailure {
   ]);
 }
 
+/// Transient server or rate-limit failure (HTTP 5xx / 429 / storage error)
+/// that MUST NOT wipe local auth tokens during offline-first refresh.
+final class ServerFailure extends AuthFailure {
+  const ServerFailure([
+    super.message = 'เซิร์ฟเวอร์ขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง',
+  ]);
+}
+
 final class InvalidGrantFailure extends AuthFailure {
   const InvalidGrantFailure([
     super.message = 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง',

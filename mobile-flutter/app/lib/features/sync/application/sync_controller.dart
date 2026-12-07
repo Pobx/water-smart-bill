@@ -63,6 +63,9 @@ final lastSyncAtProvider = StreamProvider<DateTime?>((ref) {
 /// Minimum cooldown after a manual bulk sync run to prevent rapid button spam.
 const Duration kSyncManualCooldown = Duration(seconds: 15);
 
+/// Clock provider for sync cooldown calculations (overridable in tests).
+final syncClockProvider = Provider<DateTime Function()>((ref) => DateTime.now);
+
 /// UI state for [SyncController].
 @immutable
 class SyncUiState {
@@ -80,13 +83,17 @@ class SyncUiState {
   final String? errorMessage;
   final DateTime? cooldownUntil;
 
-  int get cooldownRemainingSeconds {
+  int cooldownRemainingSecondsAt(DateTime now) {
     final until = cooldownUntil;
     if (until == null) return 0;
-    final remaining = until.difference(DateTime.now());
+    final remaining = until.difference(now);
     if (remaining <= Duration.zero) return 0;
     return remaining.inSeconds + 1;
   }
+
+  int get cooldownRemainingSeconds => cooldownRemainingSecondsAt(DateTime.now());
+
+  bool isInCooldownAt(DateTime now) => cooldownRemainingSecondsAt(now) > 0;
 
   bool get isInCooldown => cooldownRemainingSeconds > 0;
 
@@ -127,11 +134,19 @@ class SyncController extends Notifier<SyncUiState> {
 
   /// Triggers an immediate single-flight sync run with a 15-second cooldown
   /// after completion (bypassed only for explicit single-item retries).
-  Future<SyncRunResult> syncNow({bool bypassCooldown = false}) async {
+  ///
+  /// When [includeFailed] is `true` (default for manual "ซิงค์ตอนนี้"), any
+  /// `failed` items are requeued to `pending` so they are retried alongside
+  /// pending items.
+  Future<SyncRunResult> syncNow({
+    bool bypassCooldown = false,
+    bool includeFailed = true,
+  }) async {
+    final now = ref.read(syncClockProvider)();
     if (state.isSyncing) {
       return state.lastResult ?? const SyncRunResult();
     }
-    if (!bypassCooldown && state.isInCooldown) {
+    if (!bypassCooldown && state.isInCooldownAt(now)) {
       return state.lastResult ?? const SyncRunResult();
     }
 
@@ -141,10 +156,24 @@ class SyncController extends Notifier<SyncUiState> {
     );
 
     try {
+      if (includeFailed) {
+        await (_db.update(_db.readings)
+              ..where((r) => r.syncStatus.equals('failed')))
+            .write(
+          const ReadingsCompanion(
+            syncStatus: Value('pending'),
+            lastError: Value(null),
+          ),
+        );
+      }
+
       final result = await _engine.syncPending();
+      if (!ref.mounted) return result;
+
       final shouldCooldown = result.syncedCount > 0 ||
           result.syncedWithDiffCount > 0 ||
           result.nextBackoff != null;
+      final completedAt = ref.read(syncClockProvider)();
       state = state.copyWith(
         isSyncing: false,
         lastResult: result,
@@ -153,16 +182,18 @@ class SyncController extends Notifier<SyncUiState> {
         errorMessage: result.lastError,
         clearErrorMessage: result.lastError == null,
         cooldownUntil:
-            shouldCooldown ? DateTime.now().add(kSyncManualCooldown) : null,
+            shouldCooldown ? completedAt.add(kSyncManualCooldown) : null,
         clearCooldownUntil: !shouldCooldown,
       );
       return result;
     } catch (_) {
       const fallbackError = 'เกิดข้อผิดพลาดระหว่างการซิงค์ข้อมูล';
-      state = state.copyWith(
-        isSyncing: false,
-        errorMessage: fallbackError,
-      );
+      if (ref.mounted) {
+        state = state.copyWith(
+          isSyncing: false,
+          errorMessage: fallbackError,
+        );
+      }
       return const SyncRunResult(lastError: fallbackError);
     }
   }
@@ -173,6 +204,7 @@ class SyncController extends Notifier<SyncUiState> {
     final existing = await (_db.select(_db.readings)
           ..where((r) => r.clientReadingId.equals(clientReadingId)))
         .getSingleOrNull();
+    if (!ref.mounted) return const SyncRunResult();
 
     if (existing != null && existing.syncStatus == 'failed') {
       final shouldRetryPhoto = existing.photoStatus == 'failed' &&
@@ -190,6 +222,7 @@ class SyncController extends Notifier<SyncUiState> {
       );
     }
 
-    return syncNow(bypassCooldown: true);
+    if (!ref.mounted) return const SyncRunResult();
+    return syncNow(bypassCooldown: true, includeFailed: false);
   }
 }

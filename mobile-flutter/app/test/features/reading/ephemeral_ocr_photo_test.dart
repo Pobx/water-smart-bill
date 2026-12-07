@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:app/features/reading/data/mlkit_ocr_service.dart';
 import 'package:app/features/reading/domain/ocr_parser.dart';
 import 'package:app/features/reading/presentation/meter_camera_screen.dart';
+import 'package:app/shared/ui/shared_ui.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
@@ -82,6 +85,37 @@ void main() {
       expect(res, isNull);
       expect(await raw.exists(), isFalse);
       expect(await File(tempOut).exists(), isFalse);
+    });
+  });
+
+  group('MeterCameraScreen lifecycle', () {
+    testWidgets(
+        're-initializes camera loader on AppLifecycleState.inactive -> resumed without throwing',
+        (tester) async {
+      var loadCalls = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: MeterCameraScreen(
+              lastMeter: 100,
+              cameraLoader: () async {
+                loadCalls++;
+                return const [];
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(loadCalls, 1);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(loadCalls, 2);
     });
   });
 }

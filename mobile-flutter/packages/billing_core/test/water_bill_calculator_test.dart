@@ -86,5 +86,63 @@ void main() {
       expect(result.vatAmount, 0.0);
       expect(result.totalPayable, 95.0);
     });
+
+    test('treats maxUnits <= 0 as capacity 0 (matches Go backend)', () {
+      final tiers = const [
+        RateTier(tierOrder: 1, minUnits: 0, maxUnits: 0, ratePerUnit: 5.0),
+        RateTier(tierOrder: 2, minUnits: 1, maxUnits: -3, ratePerUnit: 6.0),
+        RateTier(tierOrder: 3, minUnits: 1, maxUnits: 10, ratePerUnit: 10.0),
+      ];
+      final result = calculateProgressiveWaterBill(
+        unitsUsed: 5,
+        tiers: tiers,
+        reserveFee: 0,
+        vatPercent: 0,
+      );
+      expect(result.waterCharge, 50.0);
+      expect(result.totalPayable, 50.0);
+    });
+
+    test('does not lower prevMax when a subsequent tier has smaller maxUnits', () {
+      final tiers = const [
+        RateTier(tierOrder: 1, minUnits: 1, maxUnits: 20, ratePerUnit: 5.0),
+        RateTier(tierOrder: 2, minUnits: 1, maxUnits: 10, ratePerUnit: 7.0),
+        RateTier(tierOrder: 3, minUnits: 21, maxUnits: 30, ratePerUnit: 10.0),
+        RateTier(tierOrder: 4, minUnits: 31, maxUnits: null, ratePerUnit: 20.0),
+      ];
+      // Tier 1: 20 units @ 5 = 100 (prevMax=20)
+      // Tier 2: maxUnits=10 < prevMax=20 => bandWidth=0, prevMax stays 20!
+      // Tier 3: maxUnits=30 - 20 = 10 units @ 10 = 100 (remaining=10)
+      // Tier 4: 10 units @ 20 = 200 -> total 400 (buggy prevMax=10 gives 20@10 = 300)
+      final result = calculateProgressiveWaterBill(
+        unitsUsed: 40,
+        tiers: tiers,
+        reserveFee: 0,
+        vatPercent: 0,
+      );
+      expect(result.waterCharge, 400.0);
+    });
+
+    test('zero-usage path matches Go unrounded reserveFee before VAT', () {
+      // reserveFee = 10.004, vatPercent = 7:
+      // Go: sub = 10.004, vat = round2(10.004 * 0.07) = round2(0.70028) = 0.70
+      // reserveFee = 10.00, totalPayable = round2(10.004 + 0.70) = 10.70
+      // Test boundary where unrounded sub + vat differs from rounded sub + vat:
+      // reserveFee = 10.004, vatPercent = 150 -> vat = round2(15.006) = 15.01
+      // Go: totalPayable = round2(10.004 + 15.01) = round2(25.014) = 25.01
+      // With sub = 10.0049, vatPercent = 50 -> vat = round2(5.00245) = 5.00
+      // With sub = 10.004, vatPercent = 25 -> sub*0.25 = 2.501 -> vat = 2.50
+      // Better boundary: reserveFee = 0.0049, vatPercent = 1000 ->
+      // unrounded sub*10 = 0.049 -> vat = 0.05; rounded safeReserve=0.00 -> vat = 0.00!
+      final result = calculateProgressiveWaterBill(
+        unitsUsed: 0,
+        tiers: _defaultTiers(),
+        reserveFee: 0.0049,
+        vatPercent: 1000,
+      );
+      expect(result.reserveFee, 0.0);
+      expect(result.vatAmount, 0.05);
+      expect(result.totalPayable, 0.05);
+    });
   });
 }

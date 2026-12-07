@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:app/features/auth/auth.dart';
 import 'package:app/features/bootstrap/bootstrap.dart';
 import 'package:app/features/printing/printing.dart';
@@ -61,15 +63,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/login',
         builder: (context, state) => LoginScreen(
           onAuthenticated: () async {
-            // Register this device as the sole active session on the backend
-            // (revoking any previous device's JWT immediately).
-            try {
-              await ref
-                  .read(apiDioProvider)
-                  .post<dynamic>('/api/v1/auth/sessions/register');
-            } catch (_) {
-              // Best-effort if offline/unreachable; next API call will enforce.
-            }
+            // /api/v1/auth/login already atomically registers this device as
+            // the sole active session on the backend. Proceed directly to PIN
+            // check without redundant blocking network round-trips.
             final pinStatus =
                 await ref.read(pinControllerProvider.notifier).checkStatus();
             if (!context.mounted) return;
@@ -90,17 +86,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/pin/unlock',
         builder: (context, state) => PinLockScreen(
-          onUnlocked: () async {
-            // Verify single-device session on unlock (non-blocking if offline).
-            try {
-              await ref
-                  .read(apiDioProvider)
-                  .get<dynamic>('/api/v1/auth/sessions/verify');
-            } catch (_) {
-              // If 401 SESSION_REVOKED_OTHER_DEVICE, AuthInterceptor already
-              // called forceLogout() and the auth listener redirects to /login.
-            }
-            if (!context.mounted) return;
+          onUnlocked: () {
+            // Offline-first & non-blocking: navigate immediately once local
+            // PIN is verified, and run single-device session verification in
+            // the background so dead/slow cellular never stalls unlock.
             if (ref.read(authControllerProvider) is AuthAuthenticated) {
               final target =
                   ref.read(postUnlockLocationProvider.notifier).consume();
@@ -108,6 +97,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 (target != null && !_isAuthOrPinRoute(target))
                     ? target
                     : '/route',
+              );
+              unawaited(
+                ref
+                    .read(apiDioProvider)
+                    .get<dynamic>('/api/v1/auth/sessions/verify')
+                    .then<void>((_) {}, onError: (_) {
+                  // Offline errors ignored; 401 SESSION_REVOKED_OTHER_DEVICE
+                  // is handled by AuthInterceptor -> forceLogout() -> /login.
+                }),
               );
             }
           },

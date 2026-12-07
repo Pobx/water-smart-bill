@@ -51,7 +51,20 @@ class SecureTokenStore implements TokenStore {
   @override
   Future<void> writeSession(AuthSession session) async {
     final encoded = jsonEncode(session.toJson());
-    await _storage.write(key: storageKey, value: encoded);
+    try {
+      await _storage.write(key: storageKey, value: encoded);
+    } catch (_) {
+      // Recover once from Android Keystore corruption by deleting stale entry
+      // and retrying before surfacing a typed AuthFailure.
+      await clearSession();
+      try {
+        await _storage.write(key: storageKey, value: encoded);
+      } catch (_) {
+        throw const ServerFailure(
+          'ไม่สามารถบันทึกข้อมูลการเข้าสู่ระบบในพื้นที่ปลอดภัยได้ กรุณาลองใหม่อีกครั้ง',
+        );
+      }
+    }
   }
 
   @override

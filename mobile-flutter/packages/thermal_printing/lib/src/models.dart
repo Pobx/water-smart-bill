@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 /// Transport mechanism for a Bluetooth thermal printer.
@@ -255,11 +256,14 @@ class ReceiptSnapshot {
   ReceiptSnapshot copyWith({
     String? readingId,
     String? orgName,
+    String? orgDeptName,
     String? orgAddress,
     String? orgPhone,
+    Uint8List? orgLogoBytes,
     String? invoiceNo,
     String? periodName,
     String? homeownerName,
+    String? customerCode,
     String? houseNo,
     String? meterNumber,
     double? lastMeter,
@@ -270,6 +274,9 @@ class ReceiptSnapshot {
     double? vatAmount,
     double? totalPaid,
     DateTime? recordedAt,
+    DateTime? dueDate,
+    List<ReceiptArrearLine>? arrears,
+    String? qrPayload,
     String? recordedBy,
     String? liffUrl,
     bool? isCopy,
@@ -278,11 +285,14 @@ class ReceiptSnapshot {
     return ReceiptSnapshot(
       readingId: readingId ?? this.readingId,
       orgName: orgName ?? this.orgName,
+      orgDeptName: orgDeptName ?? this.orgDeptName,
       orgAddress: orgAddress ?? this.orgAddress,
       orgPhone: orgPhone ?? this.orgPhone,
+      orgLogoBytes: orgLogoBytes ?? this.orgLogoBytes,
       invoiceNo: invoiceNo ?? this.invoiceNo,
       periodName: periodName ?? this.periodName,
       homeownerName: homeownerName ?? this.homeownerName,
+      customerCode: customerCode ?? this.customerCode,
       houseNo: houseNo ?? this.houseNo,
       meterNumber: meterNumber ?? this.meterNumber,
       lastMeter: lastMeter ?? this.lastMeter,
@@ -293,6 +303,9 @@ class ReceiptSnapshot {
       vatAmount: vatAmount ?? this.vatAmount,
       totalPaid: totalPaid ?? this.totalPaid,
       recordedAt: recordedAt ?? this.recordedAt,
+      dueDate: dueDate ?? this.dueDate,
+      arrears: arrears ?? this.arrears,
+      qrPayload: qrPayload ?? this.qrPayload,
       recordedBy: recordedBy ?? this.recordedBy,
       liffUrl: liffUrl ?? this.liffUrl,
       isCopy: isCopy ?? this.isCopy,
@@ -304,11 +317,14 @@ class ReceiptSnapshot {
     return {
       'reading_id': readingId,
       'org_name': orgName,
+      'org_dept_name': orgDeptName,
       'org_address': orgAddress,
       'org_phone': orgPhone,
+      if (orgLogoBytes != null) 'org_logo_base64': base64Encode(orgLogoBytes!),
       'invoice_no': invoiceNo,
       'period_name': periodName,
       'homeowner_name': homeownerName,
+      'customer_code': customerCode,
       'house_no': houseNo,
       'meter_number': meterNumber,
       'last_meter': lastMeter,
@@ -319,6 +335,9 @@ class ReceiptSnapshot {
       'vat_amount': vatAmount,
       'total_paid': totalPaid,
       'recorded_at': recordedAt.toUtc().toIso8601String(),
+      if (dueDate != null) 'due_date': dueDate!.toUtc().toIso8601String(),
+      'arrears': arrears.map((e) => e.toJson()).toList(growable: false),
+      'qr_payload': qrPayload,
       'recorded_by': recordedBy,
       'liff_url': liffUrl,
       'is_copy': isCopy,
@@ -327,14 +346,38 @@ class ReceiptSnapshot {
   }
 
   factory ReceiptSnapshot.fromJson(Map<String, dynamic> json) {
+    Uint8List? decodedLogo;
+    final logoBase64 = json['org_logo_base64'] as String?;
+    if (logoBase64 != null && logoBase64.isNotEmpty) {
+      try {
+        decodedLogo = base64Decode(logoBase64);
+      } catch (_) {
+        decodedLogo = null;
+      }
+    }
+
+    final dueDateRaw = json['due_date'] as String?;
+    final parsedDueDate =
+        dueDateRaw != null ? DateTime.tryParse(dueDateRaw) : null;
+
+    final rawArrears = json['arrears'] as List<dynamic>?;
+    final parsedArrears = rawArrears
+            ?.whereType<Map<String, dynamic>>()
+            .map(ReceiptArrearLine.fromJson)
+            .toList(growable: false) ??
+        const <ReceiptArrearLine>[];
+
     return ReceiptSnapshot(
       readingId: json['reading_id'] as String? ?? '',
       orgName: json['org_name'] as String? ?? '',
+      orgDeptName: json['org_dept_name'] as String? ?? '',
       orgAddress: json['org_address'] as String? ?? '',
       orgPhone: json['org_phone'] as String? ?? '',
+      orgLogoBytes: decodedLogo,
       invoiceNo: json['invoice_no'] as String? ?? '',
       periodName: json['period_name'] as String? ?? '',
       homeownerName: json['homeowner_name'] as String? ?? '',
+      customerCode: json['customer_code'] as String? ?? '',
       houseNo: json['house_no'] as String? ?? '',
       meterNumber: json['meter_number'] as String? ?? '',
       lastMeter: (json['last_meter'] as num?)?.toDouble() ?? 0.0,
@@ -346,6 +389,9 @@ class ReceiptSnapshot {
       totalPaid: (json['total_paid'] as num?)?.toDouble() ?? 0.0,
       recordedAt: DateTime.tryParse(json['recorded_at'] as String? ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      dueDate: parsedDueDate,
+      arrears: parsedArrears,
+      qrPayload: json['qr_payload'] as String?,
       recordedBy: json['recorded_by'] as String? ?? '',
       liffUrl: json['liff_url'] as String?,
       isCopy: json['is_copy'] as bool? ?? false,

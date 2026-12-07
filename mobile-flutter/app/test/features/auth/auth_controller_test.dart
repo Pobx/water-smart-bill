@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app/core/auth/device_identity.dart';
 import 'package:app/core/network/auth_interceptor.dart';
 import 'package:app/features/auth/auth.dart';
 import 'package:app/shared/ui/shared_ui.dart';
@@ -223,15 +224,28 @@ void main() {
     });
 
     test(
-        'InvalidGrantFailure during refresh clears tokens and sets AuthUnauthenticated',
+        'InvalidGrantFailure during refresh clears tokens and PIN and sets AuthUnauthenticated',
         () async {
+      final pinKv = InMemoryPinKeyValueStore();
+      final pinService = PinStorageService(store: pinKv);
+      await pinService.setPin('123456');
+      expect(await pinService.hasPin(), isTrue);
+
       when(() => mockStore.readSession())
           .thenAnswer((_) async => initialSession);
       when(() => mockRepo.refreshSession(initialSession.refreshToken))
           .thenThrow(const InvalidGrantFailure('Refresh token revoked'));
       when(() => mockStore.clearSession()).thenAnswer((_) async {});
 
-      final container = createContainer();
+      final container = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(mockRepo),
+          tokenStoreProvider.overrideWithValue(mockStore),
+          pinStorageServiceProvider.overrideWithValue(pinService),
+        ],
+      );
+      addTearDown(container.dispose);
+
       final controller = container.read(authControllerProvider.notifier);
       await controller.restoreSession();
 
@@ -247,6 +261,62 @@ void main() {
         ),
       );
       verify(() => mockStore.clearSession()).called(1);
+      expect(await pinService.hasPin(), isFalse);
+      expect(container.read(pinControllerProvider), PinStatus.notSet);
+    });
+
+    test(
+        'CRITICAL offline rule: ServerFailure (502/503/429) during refresh preserves tokens offline',
+        () async {
+      when(() => mockStore.readSession())
+          .thenAnswer((_) async => initialSession);
+      when(() => mockRepo.refreshSession(initialSession.refreshToken))
+          .thenThrow(const ServerFailure('HTTP 503'));
+
+      final container = createContainer();
+      final controller = container.read(authControllerProvider.notifier);
+      await controller.restoreSession();
+
+      final result = await controller.refreshSessionSingleFlight();
+
+      expect(result, isNull);
+      expect(
+        container.read(authControllerProvider),
+        isA<AuthAuthenticated>().having(
+          (s) => s.session,
+          'session',
+          equals(initialSession),
+        ),
+      );
+      verifyNever(() => mockStore.clearSession());
+    });
+
+    test(
+        'loginWithPassword catches unexpected Keystore PlatformException and never leaves AuthLoading stuck',
+        () async {
+      when(
+        () => mockRepo.loginWithPassword(
+          username: 'reader01',
+          password: 'secret',
+        ),
+      ).thenAnswer((_) async => initialSession);
+      when(() => mockStore.writeSession(initialSession)).thenThrow(
+        PlatformException(code: 'keystore_error', message: 'Keystore locked'),
+      );
+
+      final container = createContainer();
+      final controller = container.read(authControllerProvider.notifier);
+
+      final result = await controller.loginWithPassword(
+        username: 'reader01',
+        password: 'secret',
+      );
+
+      expect(result, isNull);
+      expect(
+        container.read(authControllerProvider),
+        isA<AuthUnauthenticated>(),
+      );
     });
 
     test(
@@ -443,6 +513,160 @@ void main() {
 
       expect(responses.map((r) => r.statusCode), everyElement(equals(200)));
       expect(refreshCalls, equals(1));
+    });
+
+    test(
+        'onRequest does not deadlock when getAccessToken or getDeviceId throws',
+        () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.watersmartbill.go.th'));
+      dio.httpClientAdapter = FakeAdapter(
+        (_) async => ResponseBody.fromString('{"ok":true}', 200),
+      );
+      dio.interceptors.add(
+        AuthInterceptor(
+          dio: dio,
+          getAccessToken: () async => throw StateError('storage unavailable'),
+          getDeviceId: () async => throw StateError('device id error'),
+          refreshSession: () async => null,
+        ),
+      );
+
+      final response = await dio.get<String>('/api/v1/routes');
+      expect(response.statusCode, equals(200));
+    });
+
+    test(
+        'onError triggers onSessionRevoked when replayed request returns 401 SESSION_REVOKED_OTHER_DEVICE',
+        () async {
+      var requestCalls = 0;
+      String? revokedReason;
+
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.watersmartbill.go.th'));
+      dio.httpClientAdapter = FakeAdapter((options) async {
+        requestCalls++;
+        if (requestCalls == 1) {
+          return ResponseBody.fromString(
+            '{"error":"token_expired"}',
+            401,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          );
+        }
+        return ResponseBody.fromString(
+          '{"code":"SESSION_REVOKED_OTHER_DEVICE","message":"revoked on replay"}',
+          401,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+        );
+      });
+
+      dio.interceptors.add(
+        AuthInterceptor(
+          dio: dio,
+          getAccessToken: () async => initialSession.accessToken,
+          refreshSession: () async => refreshedSession,
+          onSessionRevoked: (reason) async {
+            revokedReason = reason;
+          },
+        ),
+      );
+
+      await expectLater(
+        () => dio.get<String>('/api/v1/routes'),
+        throwsA(isA<DioException>()),
+      );
+      expect(revokedReason, equals('revoked on replay'));
+    });
+
+    test('onError does not deadlock when onSessionRevoked throws', () async {
+      final dio = Dio(BaseOptions(baseUrl: 'https://api.watersmartbill.go.th'));
+      dio.httpClientAdapter = FakeAdapter(
+        (_) async => ResponseBody.fromString(
+          '{"code":"SESSION_REVOKED_OTHER_DEVICE","message":"revoked"}',
+          401,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+        ),
+      );
+
+      dio.interceptors.add(
+        AuthInterceptor(
+          dio: dio,
+          getAccessToken: () async => initialSession.accessToken,
+          refreshSession: () async => null,
+          onSessionRevoked: (_) async => throw StateError('callback error'),
+        ),
+      );
+
+      await expectLater(
+        () => dio.get<String>('/api/v1/routes'),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.response?.statusCode,
+            'statusCode',
+            equals(401),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('BackendAuthRepository refresh error mapping', () {
+    BackendAuthRepository createBackendRepo(
+      Future<ResponseBody> Function(RequestOptions) onFetch,
+    ) {
+      final dio = Dio(BaseOptions(baseUrl: 'https://staging.api.wsbill.tech'))
+        ..httpClientAdapter = FakeAdapter(onFetch);
+      return BackendAuthRepository(
+        dio: dio,
+        deviceIdentity: DeviceIdentityService(),
+      );
+    }
+
+    for (final statusCode in [502, 503, 500, 429]) {
+      test(
+          'HTTP $statusCode during refresh throws ServerFailure (NOT InvalidGrantFailure)',
+          () async {
+        final repo = createBackendRepo(
+          (_) async => ResponseBody.fromString(
+            '{"message":"temporary outage"}',
+            statusCode,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          ),
+        );
+
+        await expectLater(
+          () => repo.refreshSession('rt-valid'),
+          throwsA(
+            allOf(
+              isA<ServerFailure>(),
+              isNot(isA<InvalidGrantFailure>()),
+            ),
+          ),
+        );
+      });
+    }
+
+    test('HTTP 401 during refresh throws InvalidGrantFailure', () async {
+      final repo = createBackendRepo(
+        (_) async => ResponseBody.fromString(
+          '{"message":"Session revoked"}',
+          401,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+        ),
+      );
+
+      await expectLater(
+        () => repo.refreshSession('rt-revoked'),
+        throwsA(isA<InvalidGrantFailure>()),
+      );
     });
   });
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:typed_data';
 
 import 'models.dart';
 import 'printer_transport.dart';
@@ -59,11 +60,14 @@ class PrintQueueService {
   Stream<List<PrintJobRecord>> watchJobs() => _jobsController.stream;
 
   /// Enqueues [receipt] for background printing without blocking the caller.
-  Future<PrintJobRecord> enqueue(ReceiptSnapshot receipt) async {
+  Future<PrintJobRecord> enqueue(
+    ReceiptSnapshot receipt, {
+    String? jobId,
+  }) async {
     _ensureNotDisposed();
     final now = _clock();
     final record = PrintJobRecord(
-      id: _idGenerator(),
+      id: jobId ?? _idGenerator(),
       receipt: receipt,
       status: PrintJobStatus.queued,
       attempts: 0,
@@ -78,8 +82,11 @@ class PrintQueueService {
   }
 
   /// Enqueues a duplicate copy of [receipt] with `isCopy: true`.
-  Future<PrintJobRecord> reprint(ReceiptSnapshot receipt) {
-    return enqueue(receipt.copyWith(isCopy: true));
+  Future<PrintJobRecord> reprint(
+    ReceiptSnapshot receipt, {
+    String? jobId,
+  }) {
+    return enqueue(receipt.copyWith(isCopy: true), jobId: jobId);
   }
 
   /// Manually retries a job in [PrintJobStatus.needsAttention] or
@@ -138,7 +145,15 @@ class PrintQueueService {
     try {
       while (!_disposed && _pendingIds.isNotEmpty) {
         final jobId = _pendingIds.removeFirst();
-        await _processJob(jobId);
+        try {
+          await _processJob(jobId);
+        } catch (err) {
+          _updateJob(
+            jobId,
+            status: PrintJobStatus.failed,
+            lastError: err.toString(),
+          );
+        }
       }
     } finally {
       _isProcessing = false;
@@ -164,7 +179,17 @@ class PrintQueueService {
 
     // 1. Rendering phase
     _updateJob(jobId, status: PrintJobStatus.rendering, clearLastError: true);
-    final payload = await _renderer.render(_jobs[index].receipt, profile);
+    final Uint8List payload;
+    try {
+      payload = await _renderer.render(_jobs[index].receipt, profile);
+    } catch (err) {
+      _updateJob(
+        jobId,
+        status: PrintJobStatus.failed,
+        lastError: err.toString(),
+      );
+      return;
+    }
 
     // 2. Sending phase with auto-retry + reconnect
     var sendFailures = 0;

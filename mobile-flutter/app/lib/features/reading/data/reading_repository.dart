@@ -1,11 +1,23 @@
+import 'dart:convert';
+
 import 'package:app/core/db/app_database.dart';
 import 'package:app/core/db/database_provider.dart';
+import 'package:app/features/printing/domain/qr_payment_encoder.dart';
 import 'package:app/features/reading/domain/reading_form_state.dart';
 import 'package:billing_core/billing_core.dart' as billing;
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
+
+/// Optional `sync_state` keys for receipt header & offline QR payment settings.
+abstract final class ReceiptSyncStateKeys {
+  static const String orgDeptName = 'org_dept_name';
+  static const String orgLogoBase64 = 'org_logo_base64';
+  static const String qrPaymentMode = 'qr_payment_mode';
+  static const String qrBillerId = 'qr_biller_id';
+  static const String qrPromptpayId = 'qr_promptpay_id';
+}
 
 /// Result returned when a reading (and optional print job) commits to SQLite.
 @immutable
@@ -90,12 +102,59 @@ class ReadingRepository {
       }
     }
 
-    final effectiveLast = await _db.effectiveLastMeter(meterId);
+    final existingCurrentPeriod = await (_db.select(_db.readings)
+          ..where(
+            (r) => r.meterId.equals(meterId) & r.periodId.equals(period.id),
+          )
+          ..limit(1))
+        .getSingleOrNull();
+
+    // When editing an existing unsynced reading for the current period, keep
+    // its original previous baseline rather than `_db.effectiveLastMeter`
+    // (which includes the current period's own pending `currentMeter`).
+    final double effectiveLast;
+    if (existingCurrentPeriod != null &&
+        !_syncedStatuses.contains(existingCurrentPeriod.syncStatus)) {
+      effectiveLast = existingCurrentPeriod.lastMeter;
+    } else {
+      effectiveLast = await _db.effectiveLastMeter(meterId);
+    }
+
+    final orgDeptName =
+        await _db.getSyncState(ReceiptSyncStateKeys.orgDeptName) ?? '';
+    final orgLogoBase64 =
+        await _db.getSyncState(ReceiptSyncStateKeys.orgLogoBase64);
+    Uint8List? orgLogoBytes;
+    if (orgLogoBase64 != null && orgLogoBase64.isNotEmpty) {
+      try {
+        orgLogoBytes = base64Decode(orgLogoBase64);
+      } catch (_) {
+        orgLogoBytes = null;
+      }
+    }
+    final qrPaymentMode =
+        await _db.getSyncState(ReceiptSyncStateKeys.qrPaymentMode) ?? '';
+    final qrBillerId =
+        await _db.getSyncState(ReceiptSyncStateKeys.qrBillerId) ?? '';
+    final qrPromptpayId =
+        await _db.getSyncState(ReceiptSyncStateKeys.qrPromptpayId) ?? '';
+
+    final parsedDueDate = DateTime.tryParse(period.endDate);
 
     return ReadingFormContext(
       meter: meter,
       period: period,
       orgName: orgProfile?.orgName ?? '',
+      orgDeptName: orgDeptName,
+      orgAddress: orgProfile?.address ?? '',
+      orgPhone: orgProfile?.phone ?? '',
+      orgLogoBytes: orgLogoBytes,
+      orgLiffUrl: orgProfile?.liffUrl ?? '',
+      customerCode: meter.meternumber,
+      dueDate: parsedDueDate,
+      qrPaymentMode: qrPaymentMode,
+      qrBillerId: qrBillerId,
+      qrPromptpayId: qrPromptpayId,
       effectiveLastMeter: effectiveLast,
       rateConfig: rateConfig,
       rateTiers: List.unmodifiable(tiers),
@@ -137,13 +196,35 @@ class ReadingRepository {
     final sanitizedPeriod = context.period.periodName.replaceAll('/', '');
     final invNo = 'INV-$sanitizedPeriod-${context.meter.meternumber}';
     final recordedAt = _now().toUtc();
+    final customerCode = context.customerCode.isNotEmpty
+        ? context.customerCode
+        : context.meter.meternumber;
+    final arrearsTotal = context.arrears.fold<double>(
+      0.0,
+      (sum, item) => sum + item.amount,
+    );
+    final grandTotal = breakdown.totalPayable + arrearsTotal;
+    final qrPayload = QrPaymentEncoder.buildPayload(
+      mode: context.qrPaymentMode,
+      amount: grandTotal,
+      billerId: context.qrBillerId,
+      promptpayId: context.qrPromptpayId,
+      ref1: customerCode,
+      ref2: invNo,
+      merchantName: context.orgName,
+    );
 
     final snapshot = ReadingReceiptSnapshot(
       orgName: context.orgName,
+      orgDeptName: context.orgDeptName,
+      orgAddress: context.orgAddress,
+      orgPhone: context.orgPhone,
+      orgLogoBytes: context.orgLogoBytes,
       invNo: invNo,
       periodName: context.period.periodName,
       meterNumber: context.meter.meternumber,
       homeownerName: context.meter.homeownerName,
+      customerCode: customerCode,
       houseNo: context.meter.houseNo,
       lastMeter: context.effectiveLastMeter,
       currentMeter: currentMeter,
@@ -154,6 +235,11 @@ class ReadingRepository {
       vatAmount: breakdown.vatAmount,
       totalPaid: breakdown.totalPayable,
       recordedAt: recordedAt,
+      dueDate: context.dueDate,
+      arrears: context.arrears,
+      qrPayload: qrPayload,
+      recordedBy: recordedBy,
+      liffUrl: context.orgLiffUrl.isNotEmpty ? context.orgLiffUrl : null,
     );
 
     late String clientReadingId;
@@ -260,6 +346,26 @@ class ReadingRepository {
       recordedAt: recordedAt,
       printJobId: printJobId,
     );
+  }
+
+  /// Persists a queued reprint (`isCopy: true`) job in `print_jobs` and
+  /// returns its generated `printJobId`.
+  Future<String> createReprintJob({
+    required String readingId,
+    required ReadingReceiptSnapshot snapshot,
+  }) async {
+    final printJobId = _uuid.v4();
+    final copySnapshot = snapshot.copyWith(isCopy: true);
+    await _db.into(_db.printJobs).insert(
+          PrintJobsCompanion.insert(
+            id: printJobId,
+            readingId: readingId,
+            receiptSnapshotJson: copySnapshot.toJsonString(),
+            status: const Value('queued'),
+            createdAt: _now().toUtc(),
+          ),
+        );
+    return printJobId;
   }
 }
 

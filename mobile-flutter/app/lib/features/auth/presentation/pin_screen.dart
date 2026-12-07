@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:app/features/auth/application/pin_controller.dart';
 import 'package:app/features/auth/data/pin_storage_service.dart';
 import 'package:app/shared/ui/shared_ui.dart';
@@ -48,6 +50,22 @@ class _PinSetupScreenState extends ConsumerState<PinSetupScreen> {
         try {
           await ref.read(pinControllerProvider.notifier).setupPin(_input);
           if (mounted) widget.onCompleted();
+        } on PinStorageException catch (e) {
+          if (mounted) {
+            setState(() {
+              _firstPin = '';
+              _input = '';
+              _error = e.message;
+            });
+          }
+        } catch (_) {
+          if (mounted) {
+            setState(() {
+              _firstPin = '';
+              _input = '';
+              _error = 'ไม่สามารถบันทึกรหัส PIN ได้ กรุณาลองใหม่อีกครั้ง';
+            });
+          }
         } finally {
           if (mounted) setState(() => _saving = false);
         }
@@ -89,8 +107,8 @@ class PinLockScreen extends ConsumerStatefulWidget {
     required this.onForceRelogin,
   });
 
-  final VoidCallback onUnlocked;
-  final ValueChanged<String> onForceRelogin;
+  final FutureOr<void> Function() onUnlocked;
+  final FutureOr<void> Function(String) onForceRelogin;
 
   @override
   ConsumerState<PinLockScreen> createState() => _PinLockScreenState();
@@ -115,16 +133,23 @@ class _PinLockScreenState extends ConsumerState<PinLockScreen> {
             .unlockWithPin(_input);
         if (!mounted) return;
         if (result.verified) {
-          widget.onUnlocked();
+          await widget.onUnlocked();
         } else if (result.lockedOut) {
-          widget.onForceRelogin(
-            'กรอกรหัส PIN ผิดเกิน 5 ครั้ง กรุณาเข้าสู่ระบบด้วยบัญชี Keycloak ใหม่',
+          await widget.onForceRelogin(
+            'กรอกรหัส PIN ผิดเกิน 5 ครั้ง กรุณาเข้าสู่ระบบใหม่อีกครั้ง',
           );
         } else {
           setState(() {
             _input = '';
             _error =
                 'รหัส PIN ไม่ถูกต้อง (เหลือโอกาสอีก ${result.remainingAttempts} ครั้ง)';
+          });
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _input = '';
+            _error = 'เกิดข้อผิดพลาดในการตรวจสอบรหัส PIN กรุณาลองใหม่อีกครั้ง';
           });
         }
       } finally {
@@ -251,10 +276,10 @@ class _PinScaffold extends StatelessWidget {
                     }),
                   ),
                   const SizedBox(height: AppSpacing.md),
-                  SizedBox(
-                    height: 24,
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 24),
                     child: errorText == null
-                        ? null
+                        ? const SizedBox.shrink()
                         : Text(
                             errorText!,
                             textAlign: TextAlign.center,

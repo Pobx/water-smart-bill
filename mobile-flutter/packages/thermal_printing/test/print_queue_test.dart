@@ -343,6 +343,141 @@ void main() {
       await queue.dispose();
       await transport.dispose();
     });
+
+    test(
+        'marks job failed on renderer exception and continues processing remaining jobs',
+        () async {
+      final transport = FakePrinterTransport();
+      await transport.connect(_sampleDevice());
+
+      final renderer = _FailingOnceRenderer(failReadingId: 'bad-render');
+      final queue = PrintQueueService(
+        transport: transport,
+        renderer: renderer,
+        profileProvider: _sampleProfile,
+        deviceProvider: _sampleDevice,
+      );
+
+      final badJob = await queue.enqueue(_sampleReceipt(readingId: 'bad-render'));
+      final goodJob = await queue.enqueue(_sampleReceipt(readingId: 'good-render'));
+      await queue.waitUntilIdle();
+
+      final finishedBad = queue.jobs.firstWhere((j) => j.id == badJob.id);
+      final finishedGood = queue.jobs.firstWhere((j) => j.id == goodJob.id);
+
+      expect(finishedBad.status, PrintJobStatus.failed);
+      expect(finishedBad.lastError, contains('Simulated render crash'));
+      expect(finishedGood.status, PrintJobStatus.done);
+      expect(transport.writtenPayloads.length, 1);
+
+      await queue.dispose();
+      await transport.dispose();
+    });
+  });
+
+  group('ReceiptSnapshot serialization and copyWith', () {
+    test('copyWith preserves orgDeptName, logo, customerCode, dueDate, arrears, qrPayload',
+        () {
+      final logo = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
+      final due = DateTime.utc(2026, 5, 15);
+      final original = ReceiptSnapshot(
+        readingId: 'read-100',
+        orgName: 'อบต. ทดสอบ',
+        orgDeptName: 'กองการประปา',
+        orgAddress: '99 หมู่ 1',
+        orgPhone: '02-111-2222',
+        orgLogoBytes: logo,
+        invoiceNo: 'INV-100',
+        periodName: 'พฤษภาคม 2569',
+        homeownerName: 'สมชาย ใจดี',
+        customerCode: 'CUST-0042',
+        houseNo: '12/1',
+        meterNumber: 'M-100',
+        lastMeter: 100,
+        currentMeter: 120,
+        waterUsed: 20,
+        waterCharge: 120,
+        reserveFee: 10,
+        vatAmount: 9.1,
+        totalPaid: 139.1,
+        recordedAt: DateTime.utc(2026, 5, 2, 10, 30),
+        dueDate: due,
+        arrears: const [
+          ReceiptArrearLine(periodLabel: 'เม.ย. 69', amount: 85.5),
+        ],
+        qrPayload: '|099400012345601\rCUST0042\rINV100\r22460',
+        recordedBy: 'จนท. ก้อง',
+      );
+
+      final copy = original.copyWith(isCopy: true);
+
+      expect(copy.isCopy, isTrue);
+      expect(copy.orgDeptName, 'กองการประปา');
+      expect(copy.orgAddress, '99 หมู่ 1');
+      expect(copy.orgPhone, '02-111-2222');
+      expect(copy.orgLogoBytes, equals(logo));
+      expect(copy.customerCode, 'CUST-0042');
+      expect(copy.dueDate, due);
+      expect(copy.arrears.length, 1);
+      expect(copy.arrears.first.periodLabel, 'เม.ย. 69');
+      expect(copy.arrears.first.amount, 85.5);
+      expect(copy.grandTotal, closeTo(224.6, 0.001));
+      expect(copy.qrPayload, '|099400012345601\rCUST0042\rINV100\r22460');
+    });
+
+    test('toJson/fromJson round-trips all fields including arrears, qrPayload, logo, dueDate',
+        () {
+      final logo = Uint8List.fromList([1, 2, 3, 4, 255]);
+      final due = DateTime.utc(2026, 6, 15);
+      final original = ReceiptSnapshot(
+        readingId: 'read-200',
+        orgName: 'อบต. ทดสอบ',
+        orgDeptName: 'กองคลัง',
+        orgAddress: '10 หมู่ 2',
+        orgPhone: '02-999-8888',
+        orgLogoBytes: logo,
+        invoiceNo: 'INV-200',
+        periodName: 'มิถุนายน 2569',
+        homeownerName: 'สมหญิง มั่นคง',
+        customerCode: 'CUST-0099',
+        houseNo: '99/9',
+        meterNumber: 'M-200',
+        lastMeter: 50,
+        currentMeter: 65,
+        waterUsed: 15,
+        waterCharge: 85,
+        reserveFee: 10,
+        vatAmount: 6.65,
+        totalPaid: 101.65,
+        recordedAt: DateTime.utc(2026, 6, 1, 9, 0),
+        dueDate: due,
+        arrears: const [
+          ReceiptArrearLine(periodLabel: 'พ.ค. 69', amount: 110.0),
+          ReceiptArrearLine(periodLabel: 'เม.ย. 69', amount: 95.25),
+        ],
+        qrPayload: '000201010212...',
+        recordedBy: 'จนท. เอ',
+        isCopy: true,
+      );
+
+      final decoded = ReceiptSnapshot.fromJson(original.toJson());
+
+      expect(decoded.readingId, original.readingId);
+      expect(decoded.orgName, original.orgName);
+      expect(decoded.orgDeptName, 'กองคลัง');
+      expect(decoded.orgAddress, '10 หมู่ 2');
+      expect(decoded.orgPhone, '02-999-8888');
+      expect(decoded.orgLogoBytes, equals(logo));
+      expect(decoded.customerCode, 'CUST-0099');
+      expect(decoded.dueDate, due);
+      expect(decoded.arrears.length, 2);
+      expect(decoded.arrears[0].periodLabel, 'พ.ค. 69');
+      expect(decoded.arrears[0].amount, 110.0);
+      expect(decoded.arrears[1].periodLabel, 'เม.ย. 69');
+      expect(decoded.arrears[1].amount, 95.25);
+      expect(decoded.qrPayload, '000201010212...');
+      expect(decoded.isCopy, isTrue);
+    });
   });
 
   group('Android Bluetooth permissions', () {
@@ -369,4 +504,22 @@ void main() {
       );
     });
   });
+}
+
+class _FailingOnceRenderer implements ReceiptRenderer {
+  _FailingOnceRenderer({required this.failReadingId});
+
+  final String failReadingId;
+  final ReceiptRenderer _delegate = AutoReceiptRenderer();
+
+  @override
+  Future<Uint8List> render(
+    ReceiptSnapshot snapshot,
+    PrinterProfile profile,
+  ) async {
+    if (snapshot.readingId == failReadingId) {
+      throw StateError('Simulated render crash');
+    }
+    return _delegate.render(snapshot, profile);
+  }
 }

@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothSocket
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.Context
@@ -29,6 +30,8 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Native Android MethodChannel bridge for Bluetooth Classic SPP (RFCOMM) and
@@ -45,26 +48,33 @@ class BluetoothPrinterChannel(
         const val CHANNEL_NAME = "th.go.watersmartbill/bluetooth_printer"
         const val PERMISSION_REQUEST_CODE = 42081
         private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+        private val GAP_SERVICE_UUID: UUID = UUID.fromString("00001800-0000-1000-8000-00805F9B34FB")
+        private val GATT_SERVICE_UUID: UUID = UUID.fromString("00001801-0000-1000-8000-00805F9B34FB")
         private const val SPP_CHUNK_SIZE = 512
         private const val SPP_CHUNK_DELAY_MS = 10L
         private const val BLE_SCAN_WINDOW_MS = 2200L
-        private const val BLE_CHUNK_DELAY_MS = 15L
+        private const val BLE_REQUESTED_MTU = 185
+        private const val BLE_MTU_FALLBACK_DELAY_MS = 1500L
+        private const val BLE_WRITE_TIMEOUT_MS = 5000L
+        private const val BLE_WRITE_BUSY_RETRIES = 5
+        private const val BLE_WRITE_BUSY_RETRY_DELAY_MS = 30L
     }
 
     private val channel = MethodChannel(messenger, CHANNEL_NAME)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val connectionLock = Any()
 
     private var pendingPermissionResult: MethodChannel.Result? = null
 
-    // Active SPP connection
+    // Active SPP connection (guarded by connectionLock)
     @Volatile
     private var sppSocket: BluetoothSocket? = null
 
     @Volatile
     private var sppOutput: OutputStream? = null
 
-    // Active BLE connection
+    // Active BLE connection (guarded by connectionLock)
     @Volatile
     private var bleGatt: BluetoothGatt? = null
 
@@ -73,6 +83,9 @@ class BluetoothPrinterChannel(
 
     @Volatile
     private var bleMtu: Int = 23
+
+    private var pendingBleWriteLatch: CountDownLatch? = null
+    private var pendingBleWriteStatus: Int = BluetoothGatt.GATT_FAILURE
 
     @Volatile
     private var activeTransport: String? = null
@@ -83,6 +96,19 @@ class BluetoothPrinterChannel(
 
     fun dispose() {
         channel.setMethodCallHandler(null)
+        val pending = pendingPermissionResult
+        pendingPermissionResult = null
+        if (pending != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                try {
+                    pending.error("DISPOSED", "Bluetooth printer channel was disposed", null)
+                } catch (_: Throwable) {
+                    // Ignore if messenger is already detached.
+                }
+            } else {
+                postError(pending, "DISPOSED", "Bluetooth printer channel was disposed")
+            }
+        }
         ioExecutor.execute {
             closeActiveConnections()
         }
@@ -367,76 +393,145 @@ class BluetoothPrinterChannel(
         }
 
         val socket = tryOpenSppSocket(device)
-        sppSocket = socket
-        sppOutput = socket.outputStream
-        activeTransport = "spp"
+        try {
+            val out = socket.outputStream
+            synchronized(connectionLock) {
+                sppSocket = socket
+                sppOutput = out
+                activeTransport = "spp"
+            }
+        } catch (e: Throwable) {
+            closeQuietly(socket)
+            throw e
+        }
+    }
+
+    private fun closeQuietly(socket: BluetoothSocket?) {
+        try {
+            socket?.close()
+        } catch (_: Throwable) {
+            // Best-effort close to avoid leaking RFCOMM file descriptors.
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun tryOpenSppSocket(device: BluetoothDevice): BluetoothSocket {
         // 1. Standard secure RFCOMM SPP socket
+        var secure: BluetoothSocket? = null
         try {
-            val secure = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            secure = device.createRfcommSocketToServiceRecord(SPP_UUID)
             secure.connect()
             return secure
         } catch (_: IOException) {
+            closeQuietly(secure)
             // Fall through to insecure RFCOMM (required by many 58mm POS printers).
+        } catch (e: Throwable) {
+            closeQuietly(secure)
+            throw e
         }
 
         // 2. Insecure RFCOMM SPP socket
+        var insecure: BluetoothSocket? = null
         try {
-            val insecure = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
+            insecure = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
             insecure.connect()
             return insecure
         } catch (_: IOException) {
+            closeQuietly(insecure)
             // Fall through to RFCOMM channel 1 reflection fallback.
+        } catch (e: Throwable) {
+            closeQuietly(insecure)
+            throw e
         }
 
         // 3. Channel-1 fallback for non-standard SDP records
-        val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-        val fallback = method.invoke(device, 1) as BluetoothSocket
-        fallback.connect()
-        return fallback
+        var fallback: BluetoothSocket? = null
+        try {
+            val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+            fallback = method.invoke(device, 1) as BluetoothSocket
+            fallback.connect()
+            return fallback
+        } catch (e: Throwable) {
+            closeQuietly(fallback)
+            throw e
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun connectBle(device: BluetoothDevice) {
         val latch = CountDownLatch(1)
-        var connectError: String? = null
+        val serviceDiscoveryStarted = AtomicBoolean(false)
+        val connectError = AtomicReference<String?>(null)
+        val mtuFallbackRunnable = AtomicReference<Runnable?>(null)
+
+        fun startServiceDiscoveryOnce(gatt: BluetoothGatt) {
+            if (!serviceDiscoveryStarted.compareAndSet(false, true)) {
+                return
+            }
+            mtuFallbackRunnable.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+            val started = synchronized(connectionLock) {
+                if (bleGatt !== gatt) {
+                    false
+                } else {
+                    gatt.discoverServices()
+                }
+            }
+            if (!started) {
+                connectError.compareAndSet(null, "Failed to start BLE service discovery")
+                latch.countDown()
+            }
+        }
 
         val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    connectError = "BLE connection error (status=$status)"
+                    connectError.compareAndSet(null, "BLE connection error (status=$status)")
                     latch.countDown()
                     return
                 }
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    bleGatt = gatt
-                    gatt.requestMtu(185)
-                    gatt.discoverServices()
+                    val mtuRequested = synchronized(connectionLock) {
+                        bleGatt = gatt
+                        gatt.requestMtu(BLE_REQUESTED_MTU)
+                    }
+                    if (!mtuRequested) {
+                        startServiceDiscoveryOnce(gatt)
+                    } else {
+                        val fallback = Runnable { startServiceDiscoveryOnce(gatt) }
+                        mtuFallbackRunnable.set(fallback)
+                        mainHandler.postDelayed(fallback, BLE_MTU_FALLBACK_DELAY_MS)
+                    }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    if (activeTransport == "ble") {
-                        closeActiveConnections()
+                    synchronized(connectionLock) {
+                        if (bleGatt === gatt && activeTransport == "ble") {
+                            closeActiveConnections()
+                        }
                     }
                     latch.countDown()
                 }
             }
 
             override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-                if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) {
-                    bleMtu = mtu
+                synchronized(connectionLock) {
+                    if (bleGatt === gatt && status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) {
+                        bleMtu = mtu
+                    }
                 }
+                startServiceDiscoveryOnce(gatt)
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    connectError = "BLE service discovery failed (status=$status)"
+                    connectError.compareAndSet(null, "BLE service discovery failed (status=$status)")
                     latch.countDown()
                     return
                 }
                 var candidate: BluetoothGattCharacteristic? = null
                 for (service in gatt.services) {
+                    val svcUuid = service.uuid
+                    if (svcUuid == GAP_SERVICE_UUID || svcUuid == GATT_SERVICE_UUID) {
+                        continue
+                    }
                     for (ch in service.characteristics) {
                         val props = ch.properties
                         val writable = (props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
@@ -449,12 +544,30 @@ class BluetoothPrinterChannel(
                     if (candidate != null) break
                 }
                 if (candidate == null) {
-                    connectError = "No writable BLE printer characteristic found"
+                    connectError.compareAndSet(null, "No writable BLE printer characteristic found")
                 } else {
-                    bleWriteCharacteristic = candidate
-                    activeTransport = "ble"
+                    synchronized(connectionLock) {
+                        if (bleGatt === gatt) {
+                            bleWriteCharacteristic = candidate
+                            activeTransport = "ble"
+                        }
+                    }
                 }
                 latch.countDown()
+            }
+
+            override fun onCharacteristicWrite(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int,
+            ) {
+                synchronized(connectionLock) {
+                    if (bleGatt === gatt) {
+                        pendingBleWriteStatus = status
+                        pendingBleWriteLatch?.countDown()
+                        pendingBleWriteLatch = null
+                    }
+                }
             }
         }
 
@@ -463,14 +576,99 @@ class BluetoothPrinterChannel(
         } else {
             device.connectGatt(activity, false, callback)
         }
-        bleGatt = gatt
-
-        val completed = latch.await(10, TimeUnit.SECONDS)
-        if (!completed) {
-            throw IOException("BLE connection timed out")
+        synchronized(connectionLock) {
+            bleGatt = gatt
         }
-        if (connectError != null || bleWriteCharacteristic == null) {
-            throw IOException(connectError ?: "BLE printer connection failed")
+
+        try {
+            val completed = latch.await(10, TimeUnit.SECONDS)
+            if (!completed) {
+                throw IOException("BLE connection timed out")
+            }
+            val ready = synchronized(connectionLock) { bleWriteCharacteristic != null }
+            val err = connectError.get()
+            if (err != null || !ready) {
+                throw IOException(err ?: "BLE printer connection failed")
+            }
+        } finally {
+            mtuFallbackRunnable.getAndSet(null)?.let { mainHandler.removeCallbacks(it) }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeBleChunk(
+        gatt: BluetoothGatt,
+        ch: BluetoothGattCharacteristic,
+        chunk: ByteArray,
+        writeType: Int,
+    ) {
+        var attempt = 0
+        while (true) {
+            val writeLatch = CountDownLatch(1)
+            val initResult: Int
+            synchronized(connectionLock) {
+                if (activeTransport != "ble" || bleGatt !== gatt || bleWriteCharacteristic !== ch) {
+                    throw IOException("BLE printer disconnected during write")
+                }
+                pendingBleWriteStatus = BluetoothGatt.GATT_FAILURE
+                pendingBleWriteLatch = writeLatch
+                initResult = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeCharacteristic(ch, chunk, writeType)
+                } else {
+                    @Suppress("DEPRECATION")
+                    ch.writeType = writeType
+                    @Suppress("DEPRECATION")
+                    ch.value = chunk
+                    @Suppress("DEPRECATION")
+                    if (gatt.writeCharacteristic(ch)) {
+                        BluetoothGatt.GATT_SUCCESS
+                    } else {
+                        -1
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (initResult != BluetoothStatusCodes.SUCCESS) {
+                        pendingBleWriteLatch = null
+                    }
+                } else if (initResult != BluetoothGatt.GATT_SUCCESS) {
+                    pendingBleWriteLatch = null
+                }
+            }
+
+            val isSuccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                initResult == BluetoothStatusCodes.SUCCESS
+            } else {
+                initResult == BluetoothGatt.GATT_SUCCESS
+            }
+
+            if (!isSuccess) {
+                val isBusy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    initResult == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY
+                } else {
+                    initResult == -1
+                }
+                if (isBusy && attempt < BLE_WRITE_BUSY_RETRIES) {
+                    attempt++
+                    Thread.sleep(BLE_WRITE_BUSY_RETRY_DELAY_MS)
+                    continue
+                }
+                throw IOException("BLE writeCharacteristic failed (code=$initResult)")
+            }
+
+            val completed = writeLatch.await(BLE_WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            val callbackStatus = synchronized(connectionLock) {
+                if (pendingBleWriteLatch === writeLatch) {
+                    pendingBleWriteLatch = null
+                }
+                pendingBleWriteStatus
+            }
+            if (!completed) {
+                throw IOException("BLE characteristic write timed out")
+            }
+            if (callbackStatus != BluetoothGatt.GATT_SUCCESS) {
+                throw IOException("BLE characteristic write failed (status=$callbackStatus)")
+            }
+            return
         }
     }
 
@@ -478,11 +676,20 @@ class BluetoothPrinterChannel(
     private fun handleWrite(bytes: ByteArray, result: MethodChannel.Result) {
         ioExecutor.execute {
             try {
-                when (activeTransport) {
+                val transport = synchronized(connectionLock) { activeTransport }
+                when (transport) {
                     "spp" -> {
-                        val out = sppOutput ?: throw IOException("SPP printer is not connected")
+                        val out = synchronized(connectionLock) {
+                            if (activeTransport == "spp") sppOutput else null
+                        } ?: throw IOException("SPP printer is not connected")
                         var offset = 0
                         while (offset < bytes.size) {
+                            val stillConnected = synchronized(connectionLock) {
+                                activeTransport == "spp" && sppOutput === out
+                            }
+                            if (!stillConnected) {
+                                throw IOException("SPP printer disconnected during write")
+                            }
                             val end = minOf(offset + SPP_CHUNK_SIZE, bytes.size)
                             out.write(bytes, offset, end - offset)
                             out.flush()
@@ -493,9 +700,12 @@ class BluetoothPrinterChannel(
                         }
                     }
                     "ble" -> {
-                        val gatt = bleGatt ?: throw IOException("BLE printer is not connected")
-                        val ch = bleWriteCharacteristic ?: throw IOException("BLE characteristic unavailable")
-                        val chunkSize = maxOf(20, bleMtu - 3)
+                        val (gatt, ch, mtu) = synchronized(connectionLock) {
+                            Triple(bleGatt, bleWriteCharacteristic, bleMtu)
+                        }
+                        if (gatt == null) throw IOException("BLE printer is not connected")
+                        if (ch == null) throw IOException("BLE characteristic unavailable")
+                        val chunkSize = maxOf(20, mtu - 3)
                         val writeType =
                             if ((ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
                                 BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
@@ -506,20 +716,8 @@ class BluetoothPrinterChannel(
                         while (offset < bytes.size) {
                             val end = minOf(offset + chunkSize, bytes.size)
                             val chunk = bytes.copyOfRange(offset, end)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                gatt.writeCharacteristic(ch, chunk, writeType)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                ch.writeType = writeType
-                                @Suppress("DEPRECATION")
-                                ch.value = chunk
-                                @Suppress("DEPRECATION")
-                                gatt.writeCharacteristic(ch)
-                            }
+                            writeBleChunk(gatt, ch, chunk, writeType)
                             offset = end
-                            if (offset < bytes.size) {
-                                Thread.sleep(BLE_CHUNK_DELAY_MS)
-                            }
                         }
                     }
                     else -> throw IOException("No active Bluetooth printer connection")
@@ -534,25 +732,30 @@ class BluetoothPrinterChannel(
 
     @SuppressLint("MissingPermission")
     private fun closeActiveConnections() {
-        activeTransport = null
-        try {
-            sppOutput?.close()
-        } catch (_: Throwable) {
+        synchronized(connectionLock) {
+            activeTransport = null
+            pendingBleWriteStatus = BluetoothGatt.GATT_FAILURE
+            pendingBleWriteLatch?.countDown()
+            pendingBleWriteLatch = null
+            try {
+                sppOutput?.close()
+            } catch (_: Throwable) {
+            }
+            sppOutput = null
+            try {
+                sppSocket?.close()
+            } catch (_: Throwable) {
+            }
+            sppSocket = null
+            try {
+                bleGatt?.disconnect()
+                bleGatt?.close()
+            } catch (_: Throwable) {
+            }
+            bleGatt = null
+            bleWriteCharacteristic = null
+            bleMtu = 23
         }
-        sppOutput = null
-        try {
-            sppSocket?.close()
-        } catch (_: Throwable) {
-        }
-        sppSocket = null
-        try {
-            bleGatt?.disconnect()
-            bleGatt?.close()
-        } catch (_: Throwable) {
-        }
-        bleGatt = null
-        bleWriteCharacteristic = null
-        bleMtu = 23
     }
 
     private fun postSuccess(result: MethodChannel.Result, value: Any?) {

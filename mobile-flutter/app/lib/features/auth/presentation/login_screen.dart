@@ -46,7 +46,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         authState is AuthUnauthenticated ? authState.lastFailure : null;
 
     ref.listen<AuthState>(authControllerProvider, (previous, next) {
-      if (next is AuthAuthenticated) {
+      if (previous is! AuthAuthenticated && next is AuthAuthenticated) {
         widget.onAuthenticated?.call();
       }
     });

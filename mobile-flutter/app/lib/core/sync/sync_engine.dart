@@ -120,6 +120,8 @@ class WorkmanagerSyncScheduler implements BackgroundSyncScheduler {
       );
     } on MissingPluginException {
       // Platform channel unavailable (e.g., headless unit tests).
+    } on PlatformException {
+      // WorkManager not initialized or unavailable on this platform.
     } on UnsupportedError {
       // Platform not supported by WorkManager.
     }
@@ -137,6 +139,8 @@ class WorkmanagerSyncScheduler implements BackgroundSyncScheduler {
       );
     } on MissingPluginException {
       // Platform channel unavailable (e.g., headless unit tests).
+    } on PlatformException {
+      // WorkManager not initialized or unavailable on this platform.
     } on UnsupportedError {
       // Platform not supported by WorkManager.
     }
@@ -697,12 +701,15 @@ class SyncEngine {
     };
   }
 
-  /// Permanent client errors (4xx) EXCEPT 408 (Request Timeout) and 429
-  /// (Too Many Requests), which are retryable transient conditions.
+  /// Permanent client errors (4xx) EXCEPT auth errors (401/403), 408
+  /// (Request Timeout), and 429 (Too Many Requests), which are retryable
+  /// transient conditions that must keep readings `pending`.
   bool _isClientError(int? statusCode) =>
       statusCode != null &&
       statusCode >= 400 &&
       statusCode < 500 &&
+      statusCode != 401 &&
+      statusCode != 403 &&
       statusCode != 408 &&
       statusCode != 429;
 

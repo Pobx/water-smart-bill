@@ -228,6 +228,21 @@ class AppDatabase extends _$AppDatabase {
   @override
   int get schemaVersion => 1;
 
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onCreate: (Migrator m) async {
+          await m.createAll();
+        },
+        onUpgrade: (Migrator m, int from, int to) async {
+          // Schema v1 baseline; future migrations go here.
+        },
+        beforeOpen: (OpeningDetails details) async {
+          await customStatement('PRAGMA journal_mode = WAL;');
+          await customStatement('PRAGMA busy_timeout = 5000;');
+          await customStatement('PRAGMA foreign_keys = ON;');
+        },
+      );
+
   /// Persists the offline bundle (org profile, periods, rate config + tiers,
   /// meter routes, and meters) atomically.
   ///
@@ -241,8 +256,11 @@ class AppDatabase extends _$AppDatabase {
     String? etag,
   }) async {
     await transaction(() async {
-      // 1. Upsert organization profile
+      // 1. Prune other-org profiles & upsert active organization profile
       if (bundle.organization.orgId > 0) {
+        await (delete(orgProfiles)
+              ..where((o) => o.orgId.isNotValue(bundle.organization.orgId)))
+            .go();
         await into(orgProfiles).insertOnConflictUpdate(
           OrgProfilesCompanion.insert(
             orgId: Value(bundle.organization.orgId),
@@ -272,9 +290,12 @@ class AppDatabase extends _$AppDatabase {
         );
       }
 
-      // 3. Upsert rate config + replace its tiers
+      // 3. Prune stale/other-org rate configs & upsert active rate config + tiers
       final rc = bundle.rateConfig;
       if (rc.id > 0) {
+        await (delete(rateConfigs)..where((c) => c.id.isNotValue(rc.id))).go();
+        await (delete(rateTiers)..where((t) => t.rateConfigId.isNotValue(rc.id)))
+            .go();
         await into(rateConfigs).insertOnConflictUpdate(
           RateConfigsCompanion.insert(
             id: Value(rc.id),
@@ -314,19 +335,32 @@ class AppDatabase extends _$AppDatabase {
       }
 
       // 5. Upsert meters while protecting lastMeterRecording of dirty meters
-      final dirtyReadingRows = await (select(readings)
-            ..where((r) => r.syncStatus.isIn(kDirtyReadingStatuses)))
+      //    and pruning stale/other-org meters that have no unsynced readings.
+      final unsyncedReadingRows = await (select(readings)
+            ..where((r) => r.syncStatus.isIn(kUnsyncedReadingStatuses)))
           .get();
-      final dirtyMeterIds = dirtyReadingRows.map((r) => r.meterId).toSet();
+      final protectedMeterIds =
+          unsyncedReadingRows.map((r) => r.meterId).toSet();
 
       final preservedLastMeterById = <int, double>{};
-      if (dirtyMeterIds.isNotEmpty) {
+      if (protectedMeterIds.isNotEmpty) {
         final existingDirtyMeters = await (select(meters)
-              ..where((m) => m.meterId.isIn(dirtyMeterIds)))
+              ..where((m) => m.meterId.isIn(protectedMeterIds)))
             .get();
         for (final existing in existingDirtyMeters) {
           preservedLastMeterById[existing.meterId] = existing.lastMeterRecording;
         }
+      }
+
+      final keepMeterIds = <int>{
+        ...bundle.meters.map((m) => m.meterId),
+        ...protectedMeterIds,
+      };
+      if (keepMeterIds.isEmpty) {
+        await delete(meters).go();
+      } else {
+        await (delete(meters)..where((m) => m.meterId.isNotIn(keepMeterIds)))
+            .go();
       }
 
       for (final m in bundle.meters) {

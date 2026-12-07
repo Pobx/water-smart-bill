@@ -7,12 +7,24 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val keyPropertiesFile = rootProject.file("key.properties")
 val keyProperties = Properties().apply {
-    val file = rootProject.file("key.properties")
-    if (file.exists()) {
-        file.inputStream().use { load(it) }
+    if (keyPropertiesFile.exists()) {
+        keyPropertiesFile.inputStream().use { load(it) }
     }
 }
+val allowDebugReleaseSigning =
+    providers.gradleProperty("allowDebugReleaseSigning")
+        .map { it.equals("true", ignoreCase = true) }
+        .getOrElse(false)
+val releaseStoreFilePath = keyProperties.getProperty("storeFile")?.trim().orEmpty()
+val releaseStoreFile = if (releaseStoreFilePath.isNotEmpty()) rootProject.file(releaseStoreFilePath) else null
+val hasReleaseSigning =
+    releaseStoreFile != null &&
+        releaseStoreFile.exists() &&
+        !keyProperties.getProperty("storePassword").isNullOrBlank() &&
+        !keyProperties.getProperty("keyAlias").isNullOrBlank() &&
+        !keyProperties.getProperty("keyPassword").isNullOrBlank()
 
 android {
     namespace = "th.go.watersmartbill.app"
@@ -64,17 +76,32 @@ android {
 
     buildTypes {
         release {
-            val hasReleaseSigning = !keyProperties.getProperty("storeFile").isNullOrBlank()
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                allowDebugReleaseSigning -> signingConfigs.getByName("debug")
+                else -> null
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val hasReleaseTask = allTasks.any { task ->
+        task.project == project &&
+            task.name.contains("Release", ignoreCase = true) &&
+            !task.name.contains("Test", ignoreCase = true)
+    }
+    if (hasReleaseTask && !hasReleaseSigning && !allowDebugReleaseSigning) {
+        throw GradleException(
+            "Release signing is not configured: missing or incomplete " +
+                "${keyPropertiesFile.path} (or keystore file). " +
+                "Provide a valid key.properties with storeFile/storePassword/keyAlias/keyPassword, " +
+                "or pass -PallowDebugReleaseSigning=true explicitly for local testing only.",
+        )
     }
 }
 
