@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import type { CollectionInvoiceItem } from './reportsApi'
 import { useExcelExport } from './useExcelExport'
 import { useReports } from './useReports'
@@ -40,8 +41,20 @@ export function DailyCollectionReport({
   } = useReports({ token, initialFrom, initialTo })
 
   const { exportToXlsx } = useExcelExport()
+  const [exportCooldown, setExportCooldown] = useState(false)
+  const exportTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (exportTimerRef.current !== null) {
+        window.clearTimeout(exportTimerRef.current)
+      }
+    }
+  }, [])
 
   const handleExportExcel = () => {
+    if (exportCooldown || loading || rows.length === 0) return
+    setExportCooldown(true)
     const exportRows = rows.map((inv) => ({
       วันที่: formatCollectionDate(inv),
       บ้านเลขที่: inv.house_no || '-',
@@ -52,6 +65,10 @@ export function DailyCollectionReport({
     }))
     const filename = `collection-report-${from}-to-${to}.xlsx`
     exportToXlsx(exportRows, filename, 'รายงานการรับชำระ')
+    exportTimerRef.current = window.setTimeout(() => {
+      setExportCooldown(false)
+      exportTimerRef.current = null
+    }, 2000)
   }
 
   return (
@@ -82,7 +99,7 @@ export function DailyCollectionReport({
           <button
             type="button"
             onClick={handleExportExcel}
-            disabled={loading || rows.length === 0}
+            disabled={loading || rows.length === 0 || exportCooldown}
             className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             📥 Export Excel

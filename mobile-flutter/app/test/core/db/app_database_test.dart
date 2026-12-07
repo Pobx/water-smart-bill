@@ -409,9 +409,17 @@ void main() {
         ),
       );
 
-      final failed = await container
+      // Immediate repeat within 30s cooldown is throttled (stays BootstrapReady)
+      final throttled = await container
           .read(bootstrapControllerProvider.notifier)
           .refreshBundle();
+      expect(throttled, isNull);
+      expect(container.read(bootstrapControllerProvider), isA<BootstrapReady>());
+
+      // Forced refresh bypasses cooldown and transitions to BootstrapError
+      final failed = await container
+          .read(bootstrapControllerProvider.notifier)
+          .refreshBundle(force: true);
       expect(failed, isNull);
       expect(container.read(bootstrapControllerProvider), isA<BootstrapError>());
     });

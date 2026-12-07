@@ -100,6 +100,11 @@ func main() {
 		KeycloakClientID: getenv("KEYCLOAK_CLIENT_ID", "water-web"),
 	})
 
+	srv.Server.ReadHeaderTimeout = 5 * time.Second
+	srv.Server.ReadTimeout = 10 * time.Second
+	srv.Server.WriteTimeout = 10 * time.Second
+	srv.Server.IdleTimeout = 60 * time.Second
+
 	log.Printf("Starting Water Smart Bill API on %s (env=%s)", httpAddr, appEnv)
 	if err := srv.Start(httpAddr); err != nil {
 		log.Fatalf("server error: %v", err)

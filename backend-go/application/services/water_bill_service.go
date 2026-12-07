@@ -198,7 +198,11 @@ func (s *WaterBillService) RecordMeterReading(ctx context.Context, claims applic
 	if err != nil {
 		return application.WaterInvoice{}, err
 	}
-	return s.Repository.RecordMeterReading(ctx, orgID, 1, cmd)
+	recorderID := int64(1)
+	if uid, ok := claims.ResolvedUserID(); ok && uid > 0 {
+		recorderID = uid
+	}
+	return s.Repository.RecordMeterReading(ctx, orgID, recorderID, cmd)
 }
 
 func (s *WaterBillService) ListReadings(ctx context.Context, claims application.Claims, requestedOrgID *int64, filter application.MeterReadingFilter) ([]application.MeterReadingItem, error) {
@@ -219,22 +223,11 @@ func (s *WaterBillService) SyncOfflineReadings(ctx context.Context, claims appli
 	if err != nil {
 		return application.OfflineSyncBatchResult{}, err
 	}
-	res := application.OfflineSyncBatchResult{
-		TotalReceived: len(batch.Readings),
-		Invoices:      []application.WaterInvoice{},
+	recorderID := int64(1)
+	if uid, ok := claims.ResolvedUserID(); ok && uid > 0 {
+		recorderID = uid
 	}
-	for _, r := range batch.Readings {
-		if _, err := r.IsValid(); err != nil {
-			return application.OfflineSyncBatchResult{}, err
-		}
-		inv, err := s.Repository.RecordMeterReading(ctx, orgID, 1, r)
-		if err != nil {
-			return application.OfflineSyncBatchResult{}, err
-		}
-		res.SyncedCount++
-		res.Invoices = append(res.Invoices, inv)
-	}
-	return res, nil
+	return s.Repository.SyncOfflineReadings(ctx, orgID, recorderID, batch.Readings)
 }
 
 func (s *WaterBillService) GetOfflineBundle(ctx context.Context, claims application.Claims, zoneID *int64) (application.OfflineBundle, error) {
@@ -259,23 +252,18 @@ func (s *WaterBillService) GetOfflineBundle(ctx context.Context, claims applicat
 		return application.OfflineBundle{}, err
 	}
 	// Attach unpaid arrears per meter for offline receipt printing (prior unpaid invoices).
-	if invoices, invErr := s.ListInvoices(ctx, claims, "", nil); invErr == nil {
-		var activePeriodID int64
-		for _, p := range periods {
-			if strings.EqualFold(p.Status, "active") {
-				activePeriodID = p.ID
-				break
-			}
+	_, scoped, _ := resolveTenantOrgID(claims, nil)
+	var activePeriodPtr *int64
+	for _, p := range periods {
+		if strings.EqualFold(p.Status, "active") {
+			id := p.ID
+			activePeriodPtr = &id
+			break
 		}
+	}
+	if invoices, invErr := s.Repository.ListUnpaidArrearsByOrg(ctx, scoped, activePeriodPtr); invErr == nil {
 		arrearsByMeter := make(map[int64][]application.MeterArrear)
 		for _, inv := range invoices {
-			st := strings.ToLower(strings.TrimSpace(inv.Status))
-			if st != "invoice" && st != "owe" {
-				continue
-			}
-			if activePeriodID > 0 && inv.PeriodID == activePeriodID {
-				continue
-			}
 			arrearsByMeter[inv.MeterID] = append(arrearsByMeter[inv.MeterID], application.MeterArrear{
 				InvoiceID:  inv.ID,
 				InvoiceNo:  inv.InvoiceNo,
@@ -515,27 +503,13 @@ func (s *WaterBillService) GetCollectionReport(ctx context.Context, claims appli
 	if filter.FromDate != nil && filter.ToDate != nil && filter.FromDate.After(*filter.ToDate) {
 		return application.CollectionSummaryReport{}, application.ErrBadRequest
 	}
-	invoices, err := s.ListInvoices(ctx, claims, filter.Status, filter.PeriodID)
+	_, scoped, err := resolveTenantOrgID(claims, nil)
 	if err != nil {
 		return application.CollectionSummaryReport{}, err
 	}
-
-	if filter.FromDate != nil || filter.ToDate != nil {
-		filtered := make([]application.WaterInvoice, 0, len(invoices))
-		for _, inv := range invoices {
-			ts, ok := parseInvoiceTimestamp(inv)
-			if !ok {
-				continue
-			}
-			if filter.FromDate != nil && ts.Before(*filter.FromDate) {
-				continue
-			}
-			if filter.ToDate != nil && ts.After(*filter.ToDate) {
-				continue
-			}
-			filtered = append(filtered, inv)
-		}
-		invoices = filtered
+	invoices, err := s.Repository.ListInvoicesByReportFilter(ctx, scoped, filter)
+	if err != nil {
+		return application.CollectionSummaryReport{}, err
 	}
 
 	report := application.CollectionSummaryReport{

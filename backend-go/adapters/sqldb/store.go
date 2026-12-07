@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,12 +18,44 @@ import (
 	"github.com/pobx/water-smart-bill/backend-go/application"
 )
 
+type dbQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
 type Store struct {
 	db *pgxpool.Pool
 }
 
+func buildPoolConfig(databaseURL string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	maxConns := int32(8)
+	if raw := strings.TrimSpace(os.Getenv("DB_MAX_CONNS")); raw != "" {
+		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil && parsed > 0 && parsed <= 100 {
+			maxConns = int32(parsed)
+		}
+	}
+	cfg.MaxConns = maxConns
+	cfg.MinConns = 1
+	cfg.MaxConnLifetime = 30 * time.Minute
+	cfg.MaxConnIdleTime = 5 * time.Minute
+	cfg.HealthCheckPeriod = 1 * time.Minute
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("DB_SIMPLE_PROTOCOL")), "true") {
+		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	}
+	return cfg, nil
+}
+
 func NewStore(ctx context.Context, databaseURL string, migrationsDir string) (*Store, error) {
-	pool, err := pgxpool.New(ctx, databaseURL)
+	poolCfg, err := buildPoolConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse postgres config: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
 	}
@@ -331,34 +366,48 @@ RETURNING id
 	if err != nil {
 		return application.HomeownerUser{}, err
 	}
-	users, err := s.ListHomeowners(ctx, &orgID, "")
+	return s.getHomeownerByID(ctx, &orgID, id)
+}
+
+func (s *Store) getHomeownerByID(ctx context.Context, orgID *int64, userID int64) (application.HomeownerUser, error) {
+	const q = `
+SELECT u.id, u.org_id, u.username, u.prefix, u.firstname, u.lastname, u.house_no, u.address,
+       u.zone_id, COALESCE(z.zone_name, ''), u.subzone_id, COALESCE(sz.subzone_name, ''),
+       u.tambon_code, COALESCE(t.tambon_name, 'ห้องแซง'), u.district_code, u.province_code,
+       u.phone, u.line_user_id, u.image, u.status
+FROM users u
+LEFT JOIN zones z ON z.id = u.zone_id
+LEFT JOIN subzones sz ON sz.id = u.subzone_id
+LEFT JOIN tambons t ON t.id = u.tambon_code
+WHERE u.id = $1
+  AND ($2::bigint IS NULL OR u.org_id = $2)
+  AND u.deleted_at IS NULL
+LIMIT 1
+`
+	var u application.HomeownerUser
+	err := s.db.QueryRow(ctx, q, userID, orgID).Scan(
+		&u.ID, &u.OrgID, &u.Username, &u.Prefix, &u.FirstName, &u.LastName, &u.HouseNo, &u.Address,
+		&u.ZoneID, &u.ZoneName, &u.SubzoneID, &u.SubzoneName,
+		&u.TambonCode, &u.TambonName, &u.DistrictCode, &u.ProvinceCode,
+		&u.Phone, &u.LineUserID, &u.ImageURL, &u.Status,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return application.HomeownerUser{}, application.ErrNotFound
+	}
 	if err != nil {
 		return application.HomeownerUser{}, err
 	}
-	for _, u := range users {
-		if u.ID == id {
-			return u, nil
-		}
-	}
-	return application.HomeownerUser{}, application.ErrNotFound
+	u.AvatarURL = application.ResolveAvatarURL(u.ImageURL, u.FirstName, u.LastName)
+	return u, nil
 }
 
 func (s *Store) UpdateHomeownerAvatar(ctx context.Context, orgID *int64, userID int64, avatarURL string) (application.HomeownerUser, error) {
-	const q = `UPDATE users SET image = $3, updated_at = NOW() WHERE id = $2 AND ($1::bigint IS NULL OR org_id = $1)`
+	const q = `UPDATE users SET image = $3, updated_at = NOW() WHERE id = $2 AND ($1::bigint IS NULL OR org_id = $1) AND deleted_at IS NULL`
 	_, err := s.db.Exec(ctx, q, orgID, userID, strings.TrimSpace(avatarURL))
 	if err != nil {
 		return application.HomeownerUser{}, err
 	}
-	users, err := s.ListHomeowners(ctx, orgID, "")
-	if err != nil {
-		return application.HomeownerUser{}, err
-	}
-	for _, u := range users {
-		if u.ID == userID {
-			return u, nil
-		}
-	}
-	return application.HomeownerUser{}, application.ErrNotFound
+	return s.getHomeownerByID(ctx, orgID, userID)
 }
 
 func (s *Store) GetActiveRateConfig(ctx context.Context, orgID *int64) (application.MeterRateConfig, error) {
@@ -582,27 +631,123 @@ RETURNING meter_id
 	if err != nil {
 		return application.WaterMeter{}, err
 	}
-	meters, err := s.ListMeters(ctx, &orgID, nil, "")
+	return s.getMeterByID(ctx, &orgID, meterID)
+}
+
+func (s *Store) getMeterByID(ctx context.Context, orgID *int64, meterID int64) (application.WaterMeter, error) {
+	const q = `
+SELECT m.meter_id, m.org_id, m.user_id,
+       COALESCE(u.prefix || u.firstname || ' ' || u.lastname, m.submeter_name),
+       COALESCE(u.image, ''), COALESCE(u.firstname, ''), COALESCE(u.lastname, ''),
+       COALESCE(u.house_no, ''), m.meternumber, m.factory_no, m.submeter_name, m.meter_address,
+       m.undertake_zone_id, COALESCE(z.zone_name, ''),
+       m.undertake_subzone_id, COALESCE(sz.subzone_name, ''),
+       COALESCE(m.metertype_id, 1), COALESCE(mt.meter_type_name, 'ประปาครัวเรือน'),
+       m.status, m.owe_count, m.cutmeter, m.last_meter_recording::float8
+FROM tw_meter_infos m
+LEFT JOIN users u ON u.id = m.user_id
+LEFT JOIN zones z ON z.id = m.undertake_zone_id
+LEFT JOIN subzones sz ON sz.id = m.undertake_subzone_id
+LEFT JOIN tw_meter_types mt ON mt.id = m.metertype_id
+WHERE m.meter_id = $1
+  AND ($2::bigint IS NULL OR m.org_id = $2)
+  AND m.deleted_at IS NULL
+LIMIT 1
+`
+	var m application.WaterMeter
+	var img, fn, ln string
+	err := s.db.QueryRow(ctx, q, meterID, orgID).Scan(
+		&m.MeterID, &m.OrgID, &m.UserID, &m.HomeownerName,
+		&img, &fn, &ln, &m.HouseNo, &m.MeterNumber, &m.FactoryNo, &m.SubmeterName, &m.MeterAddress,
+		&m.UndertakeZoneID, &m.ZoneName, &m.UndertakeSubzoneID, &m.SubzoneName,
+		&m.MeterTypeID, &m.MeterTypeName, &m.Status, &m.OweCount, &m.CutMeter, &m.LastMeterRecording,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return application.WaterMeter{}, application.ErrNotFound
+	}
 	if err != nil {
 		return application.WaterMeter{}, err
 	}
-	for _, m := range meters {
-		if m.MeterID == meterID {
-			return m, nil
-		}
+	m.HomeownerAvatarURL = application.ResolveAvatarURL(img, fn, ln)
+	return m, nil
+}
+
+const invoiceSelectCols = `
+SELECT inv.id, inv.inv_no, COALESCE(inv.client_reading_id, ''), inv.org_id, COALESCE(o.org_name, 'อบต.ห้องแซง'),
+       inv.meter_id_fk, COALESCE(m.meternumber, ''), COALESCE(m.submeter_name, ''),
+       COALESCE(u.house_no, ''), COALESCE(z.zone_name, ''),
+       inv.inv_period_id_fk, COALESCE(p.inv_p_name, ''),
+       inv.lastmeter::float8, inv.currentmeter::float8, inv.water_used::float8,
+       inv.paid::float8, inv.reserve_meter::float8, inv.vat::float8, inv.totalpaid::float8,
+       inv.reading_photo_url, inv.ocr_text, inv.ocr_confidence::float8, inv.status,
+       COALESCE(inv.payment_method, ''), COALESCE(inv.receipt_no, ''), COALESCE(inv.paid_at::text, ''), COALESCE(inv.cashier_id, 0),
+       inv.recorded_at::text
+FROM tw_invoice inv
+LEFT JOIN organizations o ON o.id = inv.org_id
+LEFT JOIN tw_meter_infos m ON m.meter_id = inv.meter_id_fk
+LEFT JOIN users u ON u.id = m.user_id
+LEFT JOIN zones z ON z.id = m.undertake_zone_id
+LEFT JOIN invoice_period p ON p.id = inv.inv_period_id_fk
+`
+
+func scanInvoiceRow(row pgx.Row) (application.WaterInvoice, error) {
+	var inv application.WaterInvoice
+	err := row.Scan(
+		&inv.ID, &inv.InvoiceNo, &inv.ClientReadingID, &inv.OrgID, &inv.OrgName,
+		&inv.MeterID, &inv.MeterNumber, &inv.HomeownerName, &inv.HouseNo, &inv.ZoneName,
+		&inv.PeriodID, &inv.PeriodName, &inv.LastMeter, &inv.CurrentMeter, &inv.WaterUsed,
+		&inv.Paid, &inv.ReserveMeter, &inv.Vat, &inv.TotalPaid,
+		&inv.ReadingPhotoURL, &inv.OCRText, &inv.OCRConfidence, &inv.Status,
+		&inv.PaymentMethod, &inv.ReceiptNo, &inv.PaidAt, &inv.CashierID,
+		&inv.RecordedAt,
+	)
+	return inv, err
+}
+
+func (s *Store) getInvoiceByID(ctx context.Context, q dbQuerier, orgID *int64, invID int64) (application.WaterInvoice, error) {
+	inv, err := scanInvoiceRow(q.QueryRow(ctx, invoiceSelectCols+`
+WHERE inv.id = $1
+  AND ($2::bigint IS NULL OR inv.org_id = $2)
+  AND inv.deleted_at IS NULL
+LIMIT 1
+`, invID, orgID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return application.WaterInvoice{}, application.ErrNotFound
 	}
-	return application.WaterMeter{}, application.ErrNotFound
+	return inv, err
+}
+
+func (s *Store) getInvoiceByClientReadingID(ctx context.Context, q dbQuerier, orgID int64, clientReadingID string) (application.WaterInvoice, error) {
+	inv, err := scanInvoiceRow(q.QueryRow(ctx, invoiceSelectCols+`
+WHERE inv.org_id = $1
+  AND inv.client_reading_id = $2
+  AND inv.deleted_at IS NULL
+LIMIT 1
+`, orgID, clientReadingID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return application.WaterInvoice{}, application.ErrNotFound
+	}
+	return inv, err
+}
+
+func isUniqueClientReadingViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(pgErr.ConstraintName), "client_reading_id")
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 func (s *Store) RecordMeterReading(ctx context.Context, orgID int64, recorderID int64, cmd application.RecordMeterReadingCommand) (application.WaterInvoice, error) {
-	if strings.TrimSpace(cmd.ClientReadingID) != "" {
-		existing, err := s.ListInvoices(ctx, &orgID, "", nil)
-		if err == nil {
-			for _, inv := range existing {
-				if inv.ClientReadingID == strings.TrimSpace(cmd.ClientReadingID) {
-					return inv, nil
-				}
-			}
+	clientID := strings.TrimSpace(cmd.ClientReadingID)
+	if clientID != "" {
+		if existing, err := s.getInvoiceByClientReadingID(ctx, s.db, orgID, clientID); err == nil {
+			return existing, nil
 		}
 	}
 
@@ -611,10 +756,24 @@ func (s *Store) RecordMeterReading(ctx context.Context, orgID int64, recorderID 
 		return application.WaterInvoice{}, err
 	}
 
-	var lastReading float64
-	err = s.db.QueryRow(ctx, `SELECT last_meter_recording::float8 FROM tw_meter_infos WHERE meter_id = $1`, cmd.MeterID).Scan(&lastReading)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
+		return application.WaterInvoice{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var lastReading float64
+	err = tx.QueryRow(ctx, `
+SELECT last_meter_recording::float8
+FROM tw_meter_infos
+WHERE meter_id = $1 AND org_id = $2 AND deleted_at IS NULL
+FOR UPDATE
+`, cmd.MeterID, orgID).Scan(&lastReading)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return application.WaterInvoice{}, application.ErrNotFound
+	}
+	if err != nil {
+		return application.WaterInvoice{}, err
 	}
 	if cmd.CurrentMeter < lastReading {
 		return application.WaterInvoice{}, application.ErrBadRequest
@@ -645,31 +804,226 @@ WITH ins AS (
 ), upd AS (
     UPDATE tw_meter_infos
     SET last_meter_recording = $17, owe_count = owe_count + 1, updated_at = NOW()
-    WHERE meter_id = $4
+    WHERE meter_id = $4 AND org_id = $3 AND deleted_at IS NULL
 )
 SELECT id FROM ins
 `
 	var invID int64
-	err = s.db.QueryRow(ctx, qIns,
-		strings.TrimSpace(cmd.InvoiceNo), strings.TrimSpace(cmd.ClientReadingID), orgID, cmd.MeterID, cmd.PeriodID,
+	err = tx.QueryRow(ctx, qIns,
+		strings.TrimSpace(cmd.InvoiceNo), clientID, orgID, cmd.MeterID, cmd.PeriodID,
 		lastReading, cmd.CurrentMeter, bill.UnitsUsed, bill.WaterCharge, bill.ReserveFee, bill.VatAmount, bill.TotalPayable,
 		strings.TrimSpace(cmd.ReadingPhotoURL), strings.TrimSpace(cmd.OCRText), cmd.OCRConfidence, recorderID,
 		int(math.Round(cmd.CurrentMeter)),
 	).Scan(&invID)
 	if err != nil {
+		if clientID != "" && isUniqueClientReadingViolation(err) {
+			_ = tx.Rollback(ctx)
+			return s.getInvoiceByClientReadingID(ctx, s.db, orgID, clientID)
+		}
+		if isUniqueViolation(err) {
+			return application.WaterInvoice{}, fmt.Errorf("%w: duplicate invoice number", application.ErrConflict)
+		}
 		return application.WaterInvoice{}, err
 	}
 
-	invoices, err := s.ListInvoices(ctx, &orgID, "", nil)
+	inv, err := s.getInvoiceByID(ctx, tx, &orgID, invID)
 	if err != nil {
 		return application.WaterInvoice{}, err
 	}
-	for _, inv := range invoices {
-		if inv.ID == invID {
-			return inv, nil
+	if err := tx.Commit(ctx); err != nil {
+		return application.WaterInvoice{}, err
+	}
+	return inv, nil
+}
+
+func (s *Store) SyncOfflineReadings(ctx context.Context, orgID int64, recorderID int64, readings []application.RecordMeterReadingCommand) (application.OfflineSyncBatchResult, error) {
+	res := application.OfflineSyncBatchResult{
+		TotalReceived: len(readings),
+		Invoices:      make([]application.WaterInvoice, 0, len(readings)),
+	}
+	if len(readings) == 0 {
+		return res, nil
+	}
+
+	rc, err := s.GetActiveRateConfig(ctx, &orgID)
+	if err != nil {
+		return application.OfflineSyncBatchResult{}, err
+	}
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return application.OfflineSyncBatchResult{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock all distinct meters in this batch in ascending meter_id order (deadlock-free + org_id scoped).
+	meterSet := make(map[int64]struct{}, len(readings))
+	meterIDs := make([]int64, 0, len(readings))
+	for _, r := range readings {
+		if r.MeterID > 0 {
+			if _, seen := meterSet[r.MeterID]; !seen {
+				meterSet[r.MeterID] = struct{}{}
+				meterIDs = append(meterIDs, r.MeterID)
+			}
 		}
 	}
-	return application.WaterInvoice{}, application.ErrNotFound
+	sort.Slice(meterIDs, func(i, j int) bool { return meterIDs[i] < meterIDs[j] })
+
+	lastReadingByMeter := make(map[int64]float64, len(meterIDs))
+	if len(meterIDs) > 0 {
+		rows, lockErr := tx.Query(ctx, `
+SELECT meter_id, last_meter_recording::float8
+FROM tw_meter_infos
+WHERE meter_id = ANY($1::bigint[])
+  AND org_id = $2
+  AND deleted_at IS NULL
+ORDER BY meter_id ASC
+FOR UPDATE
+`, meterIDs, orgID)
+		if lockErr != nil {
+			return application.OfflineSyncBatchResult{}, lockErr
+		}
+		for rows.Next() {
+			var mid int64
+			var lastVal float64
+			if scanErr := rows.Scan(&mid, &lastVal); scanErr != nil {
+				rows.Close()
+				return application.OfflineSyncBatchResult{}, scanErr
+			}
+			lastReadingByMeter[mid] = lastVal
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return application.OfflineSyncBatchResult{}, err
+		}
+		rows.Close()
+	}
+
+	const qIns = `
+WITH ins AS (
+    INSERT INTO tw_invoice (
+        inv_no, client_reading_id, org_id, meter_id_fk, inv_period_id_fk,
+        lastmeter, currentmeter, water_used, paid, reserve_meter, vat, totalpaid,
+        reading_photo_url, ocr_text, ocr_confidence, status, recorder_id
+    ) VALUES (
+        $1, NULLIF($2, ''), $3, $4, $5,
+        $6, $7, $8, $9, $10, $11, $12,
+        $13, $14, $15, 'invoice', $16
+    ) RETURNING id
+), upd AS (
+    UPDATE tw_meter_infos
+    SET last_meter_recording = $17, owe_count = owe_count + 1, updated_at = NOW()
+    WHERE meter_id = $4 AND org_id = $3 AND deleted_at IS NULL
+)
+SELECT id FROM ins
+`
+
+	for _, cmd := range readings {
+		clientID := strings.TrimSpace(cmd.ClientReadingID)
+		if _, validErr := cmd.IsValid(); validErr != nil {
+			res.FailedItems = append(res.FailedItems, application.OfflineSyncFailedItem{
+				ClientReadingID: clientID,
+				MeterID:         cmd.MeterID,
+				Code:            "INVALID_READING",
+				Message:         validErr.Error(),
+			})
+			continue
+		}
+
+		// Idempotent fast-path inside the outer transaction.
+		if clientID != "" {
+			if existing, findErr := s.getInvoiceByClientReadingID(ctx, tx, orgID, clientID); findErr == nil {
+				res.SyncedCount++
+				res.Invoices = append(res.Invoices, existing)
+				continue
+			}
+		}
+
+		lastReading, exists := lastReadingByMeter[cmd.MeterID]
+		if !exists {
+			res.FailedItems = append(res.FailedItems, application.OfflineSyncFailedItem{
+				ClientReadingID: clientID,
+				MeterID:         cmd.MeterID,
+				Code:            "METER_NOT_FOUND",
+				Message:         "meter not found in organization",
+			})
+			continue
+		}
+		if cmd.CurrentMeter < lastReading {
+			res.FailedItems = append(res.FailedItems, application.OfflineSyncFailedItem{
+				ClientReadingID: clientID,
+				MeterID:         cmd.MeterID,
+				Code:            "INVALID_METER_READING",
+				Message:         "current meter reading is less than last recorded reading",
+			})
+			continue
+		}
+
+		unitsUsed := math.Max(0, cmd.CurrentMeter-lastReading)
+		reserveFee := cmd.ReserveFee
+		if reserveFee <= 0 {
+			reserveFee = rc.ReserveFee
+		}
+		vatPct := cmd.VatPercent
+		if vatPct <= 0 {
+			vatPct = rc.VatPercent
+		}
+		bill := application.CalculateProgressiveWaterBill(unitsUsed, rc.Tiers, reserveFee, vatPct)
+
+		// Per-item SAVEPOINT (pgx nested sub-tx) prevents a single bad item from aborting the batch TX.
+		subTx, spErr := tx.Begin(ctx)
+		if spErr != nil {
+			return application.OfflineSyncBatchResult{}, spErr
+		}
+
+		var invID int64
+		insErr := subTx.QueryRow(ctx, qIns,
+			strings.TrimSpace(cmd.InvoiceNo), clientID, orgID, cmd.MeterID, cmd.PeriodID,
+			lastReading, cmd.CurrentMeter, bill.UnitsUsed, bill.WaterCharge, bill.ReserveFee, bill.VatAmount, bill.TotalPayable,
+			strings.TrimSpace(cmd.ReadingPhotoURL), strings.TrimSpace(cmd.OCRText), cmd.OCRConfidence, recorderID,
+			int(math.Round(cmd.CurrentMeter)),
+		).Scan(&invID)
+		if insErr != nil {
+			_ = subTx.Rollback(ctx)
+			if clientID != "" && isUniqueClientReadingViolation(insErr) {
+				if existing, findErr := s.getInvoiceByClientReadingID(ctx, tx, orgID, clientID); findErr == nil {
+					res.SyncedCount++
+					res.Invoices = append(res.Invoices, existing)
+					continue
+				}
+			}
+			code := "SYNC_ERROR"
+			msg := "failed to record meter reading"
+			if isUniqueViolation(insErr) {
+				code = "DUPLICATE_INVOICE_NO"
+				msg = "duplicate invoice number"
+			}
+			res.FailedItems = append(res.FailedItems, application.OfflineSyncFailedItem{
+				ClientReadingID: clientID,
+				MeterID:         cmd.MeterID,
+				Code:            code,
+				Message:         msg,
+			})
+			continue
+		}
+
+		if commitErr := subTx.Commit(ctx); commitErr != nil {
+			return application.OfflineSyncBatchResult{}, commitErr
+		}
+		lastReadingByMeter[cmd.MeterID] = cmd.CurrentMeter
+
+		inv, fetchErr := s.getInvoiceByID(ctx, tx, &orgID, invID)
+		if fetchErr != nil {
+			return application.OfflineSyncBatchResult{}, fetchErr
+		}
+		res.SyncedCount++
+		res.Invoices = append(res.Invoices, inv)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return application.OfflineSyncBatchResult{}, err
+	}
+	return res, nil
 }
 
 func (s *Store) ListReadings(ctx context.Context, orgID *int64, filter application.MeterReadingFilter) ([]application.MeterReadingItem, error) {
@@ -845,12 +1199,64 @@ ORDER BY inv.id DESC
 	return out, rows.Err()
 }
 
+func (s *Store) ListUnpaidArrearsByOrg(ctx context.Context, orgID *int64, excludePeriodID *int64) ([]application.WaterInvoice, error) {
+	q := invoiceSelectCols + `
+WHERE ($1::bigint IS NULL OR inv.org_id = $1)
+  AND inv.deleted_at IS NULL
+  AND inv.status IN ('invoice', 'owe')
+  AND ($2::bigint IS NULL OR inv.inv_period_id_fk <> $2)
+ORDER BY inv.inv_period_id_fk ASC, inv.id ASC
+`
+	rows, err := s.db.Query(ctx, q, orgID, excludePeriodID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []application.WaterInvoice{}
+	for rows.Next() {
+		inv, err := scanInvoiceRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, inv)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListInvoicesByReportFilter(ctx context.Context, orgID *int64, filter application.CollectionReportFilter) ([]application.WaterInvoice, error) {
+	q := invoiceSelectCols + `
+WHERE ($1::bigint IS NULL OR inv.org_id = $1)
+  AND inv.deleted_at IS NULL
+  AND ($2::text = '' OR inv.status = $2)
+  AND ($3::bigint IS NULL OR inv.inv_period_id_fk = $3)
+  AND ($4::timestamptz IS NULL OR COALESCE(inv.paid_at, inv.recorded_at) >= $4)
+  AND ($5::timestamptz IS NULL OR COALESCE(inv.paid_at, inv.recorded_at) <= $5)
+ORDER BY inv.id DESC
+`
+	rows, err := s.db.Query(ctx, q, orgID, strings.TrimSpace(filter.Status), filter.PeriodID, filter.FromDate, filter.ToDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []application.WaterInvoice{}
+	for rows.Next() {
+		inv, err := scanInvoiceRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, inv)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) PayInvoice(ctx context.Context, orgID *int64, cmd application.PayWaterInvoiceCommand) (application.WaterInvoice, error) {
 	const q = `
 WITH target AS (
     SELECT id, org_id, meter_id_fk, paid, vat, reserve_meter, totalpaid
     FROM tw_invoice
     WHERE id = $1
+      AND ($4::bigint IS NULL OR org_id = $4)
+      AND deleted_at IS NULL
 ), ins_acc AS (
     INSERT INTO tw_acc_transactions (org_id, meter_id_fk, paidsum, vatsum, reserve_meter_sum, totalpaidsum, payment_method, status, cashier)
     SELECT org_id, meter_id_fk, paid, vat, reserve_meter, totalpaid, COALESCE(NULLIF($2, ''), 'cash'), '1', $3
@@ -867,21 +1273,14 @@ SET status = 'paid',
     updated_at = NOW()
 FROM ins_acc
 WHERE inv.id = $1
+  AND ($4::bigint IS NULL OR inv.org_id = $4)
+  AND inv.deleted_at IS NULL
 `
-	_, err := s.db.Exec(ctx, q, cmd.InvoiceID, strings.TrimSpace(cmd.PaymentMethod), cmd.CashierID)
+	_, err := s.db.Exec(ctx, q, cmd.InvoiceID, strings.TrimSpace(cmd.PaymentMethod), cmd.CashierID, orgID)
 	if err != nil {
 		return application.WaterInvoice{}, err
 	}
-	invoices, err := s.ListInvoices(ctx, orgID, "", nil)
-	if err != nil {
-		return application.WaterInvoice{}, err
-	}
-	for _, inv := range invoices {
-		if inv.ID == cmd.InvoiceID {
-			return inv, nil
-		}
-	}
-	return application.WaterInvoice{}, application.ErrNotFound
+	return s.getInvoiceByID(ctx, s.db, orgID, cmd.InvoiceID)
 }
 
 func (s *Store) FindUnpaidInvoices(ctx context.Context, orgID *int64, userID int64) ([]application.WaterInvoice, error) {
@@ -1651,64 +2050,150 @@ WHERE id = $1::uuid AND org_id = $3
 }
 
 func (s *Store) GetLiffPortalData(ctx context.Context, lineUserID, meterNumber, houseNo string) (application.LiffResidentPortalData, error) {
-	users, err := s.ListHomeowners(ctx, nil, "")
-	if err != nil || len(users) == 0 {
+	trimmedLine := strings.TrimSpace(lineUserID)
+	trimmedMeter := strings.TrimSpace(meterNumber)
+	trimmedHouse := strings.TrimSpace(houseNo)
+	if trimmedLine == "" && trimmedMeter == "" && trimmedHouse == "" {
 		return application.LiffResidentPortalData{}, application.ErrNotFound
 	}
-	meters, _ := s.ListMeters(ctx, nil, nil, "")
-	invoices, _ := s.ListInvoices(ctx, nil, "", nil)
 
-	var selected *application.HomeownerUser
-	for i := range users {
-		if lineUserID != "" && strings.EqualFold(users[i].LineUserID, lineUserID) {
-			u := users[i]
-			selected = &u
-			break
-		}
-		if houseNo != "" && strings.EqualFold(users[i].HouseNo, houseNo) {
-			u := users[i]
-			selected = &u
-			break
-		}
-	}
-	if selected == nil && meterNumber != "" {
-		for _, m := range meters {
-			if strings.EqualFold(m.MeterNumber, meterNumber) {
-				for i := range users {
-					if users[i].ID == m.UserID {
-						u := users[i]
-						selected = &u
-						break
-					}
-				}
-			}
-		}
-	}
-	if selected == nil {
-		u := users[0]
-		selected = &u
+	const qUserBase = `
+SELECT u.id, u.org_id, u.username, u.prefix, u.firstname, u.lastname, u.house_no, u.address,
+       u.zone_id, COALESCE(z.zone_name, ''), u.subzone_id, COALESCE(sz.subzone_name, ''),
+       u.tambon_code, COALESCE(t.tambon_name, 'ห้องแซง'), u.district_code, u.province_code,
+       u.phone, u.line_user_id, u.image, u.status
+FROM users u
+LEFT JOIN zones z ON z.id = u.zone_id
+LEFT JOIN subzones sz ON sz.id = u.subzone_id
+LEFT JOIN tambons t ON t.id = u.tambon_code
+`
+	var owner application.HomeownerUser
+	var found bool
+
+	scanOwner := func(row pgx.Row) error {
+		return row.Scan(
+			&owner.ID, &owner.OrgID, &owner.Username, &owner.Prefix, &owner.FirstName, &owner.LastName, &owner.HouseNo, &owner.Address,
+			&owner.ZoneID, &owner.ZoneName, &owner.SubzoneID, &owner.SubzoneName,
+			&owner.TambonCode, &owner.TambonName, &owner.DistrictCode, &owner.ProvinceCode,
+			&owner.Phone, &owner.LineUserID, &owner.ImageURL, &owner.Status,
+		)
 	}
 
-	var userMeters []application.WaterMeter
-	meterSet := map[int64]bool{}
-	for _, m := range meters {
-		if m.UserID == selected.ID {
-			userMeters = append(userMeters, m)
-			meterSet[m.MeterID] = true
+	if trimmedLine != "" {
+		if err := scanOwner(s.db.QueryRow(ctx, qUserBase+`WHERE LOWER(u.line_user_id) = LOWER($1) AND u.deleted_at IS NULL LIMIT 1`, trimmedLine)); err == nil {
+			found = true
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return application.LiffResidentPortalData{}, err
 		}
 	}
-	var userInvoices []application.WaterInvoice
+	if !found && trimmedMeter != "" {
+		const qByMeter = `
+SELECT u.id, u.org_id, u.username, u.prefix, u.firstname, u.lastname, u.house_no, u.address,
+       u.zone_id, COALESCE(z.zone_name, ''), u.subzone_id, COALESCE(sz.subzone_name, ''),
+       u.tambon_code, COALESCE(t.tambon_name, 'ห้องแซง'), u.district_code, u.province_code,
+       u.phone, u.line_user_id, u.image, u.status
+FROM tw_meter_infos m
+INNER JOIN users u ON u.id = m.user_id AND u.org_id = m.org_id
+LEFT JOIN zones z ON z.id = u.zone_id
+LEFT JOIN subzones sz ON sz.id = u.subzone_id
+LEFT JOIN tambons t ON t.id = u.tambon_code
+WHERE LOWER(m.meternumber) = LOWER($1)
+  AND m.deleted_at IS NULL
+  AND u.deleted_at IS NULL
+LIMIT 1
+`
+		if err := scanOwner(s.db.QueryRow(ctx, qByMeter, trimmedMeter)); err == nil {
+			found = true
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return application.LiffResidentPortalData{}, err
+		}
+	}
+	if !found && trimmedHouse != "" {
+		if err := scanOwner(s.db.QueryRow(ctx, qUserBase+`WHERE LOWER(u.house_no) = LOWER($1) AND u.deleted_at IS NULL LIMIT 1`, trimmedHouse)); err == nil {
+			found = true
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return application.LiffResidentPortalData{}, err
+		}
+	}
+	if !found {
+		return application.LiffResidentPortalData{}, application.ErrNotFound
+	}
+	owner.AvatarURL = application.ResolveAvatarURL(owner.ImageURL, owner.FirstName, owner.LastName)
+
+	const qMeters = `
+SELECT m.meter_id, m.org_id, m.user_id,
+       COALESCE(u.prefix || u.firstname || ' ' || u.lastname, m.submeter_name),
+       COALESCE(u.image, ''), COALESCE(u.firstname, ''), COALESCE(u.lastname, ''),
+       COALESCE(u.house_no, ''), m.meternumber, m.factory_no, m.submeter_name, m.meter_address,
+       m.undertake_zone_id, COALESCE(z.zone_name, ''),
+       m.undertake_subzone_id, COALESCE(sz.subzone_name, ''),
+       COALESCE(m.metertype_id, 1), COALESCE(mt.meter_type_name, 'ประปาครัวเรือน'),
+       m.status, m.owe_count, m.cutmeter, m.last_meter_recording::float8
+FROM tw_meter_infos m
+LEFT JOIN users u ON u.id = m.user_id
+LEFT JOIN zones z ON z.id = m.undertake_zone_id
+LEFT JOIN subzones sz ON sz.id = m.undertake_subzone_id
+LEFT JOIN tw_meter_types mt ON mt.id = m.metertype_id
+WHERE m.user_id = $1 AND m.org_id = $2 AND m.deleted_at IS NULL
+ORDER BY m.meter_id
+`
+	mRows, err := s.db.Query(ctx, qMeters, owner.ID, owner.OrgID)
+	if err != nil {
+		return application.LiffResidentPortalData{}, err
+	}
+	defer mRows.Close()
+
+	userMeters := make([]application.WaterMeter, 0)
+	meterIDs := make([]int64, 0)
+	for mRows.Next() {
+		var m application.WaterMeter
+		var img, fn, ln string
+		if err := mRows.Scan(
+			&m.MeterID, &m.OrgID, &m.UserID, &m.HomeownerName,
+			&img, &fn, &ln, &m.HouseNo, &m.MeterNumber, &m.FactoryNo, &m.SubmeterName, &m.MeterAddress,
+			&m.UndertakeZoneID, &m.ZoneName, &m.UndertakeSubzoneID, &m.SubzoneName,
+			&m.MeterTypeID, &m.MeterTypeName, &m.Status, &m.OweCount, &m.CutMeter, &m.LastMeterRecording,
+		); err != nil {
+			return application.LiffResidentPortalData{}, err
+		}
+		m.HomeownerAvatarURL = application.ResolveAvatarURL(img, fn, ln)
+		userMeters = append(userMeters, m)
+		meterIDs = append(meterIDs, m.MeterID)
+	}
+	if err := mRows.Err(); err != nil {
+		return application.LiffResidentPortalData{}, err
+	}
+
+	userInvoices := make([]application.WaterInvoice, 0)
 	var unpaidTotal float64
-	for _, inv := range invoices {
-		if meterSet[inv.MeterID] {
+	if len(meterIDs) > 0 {
+		iRows, err := s.db.Query(ctx, invoiceSelectCols+`
+WHERE inv.org_id = $1
+  AND inv.meter_id_fk = ANY($2::bigint[])
+  AND inv.deleted_at IS NULL
+ORDER BY inv.id DESC
+`, owner.OrgID, meterIDs)
+		if err != nil {
+			return application.LiffResidentPortalData{}, err
+		}
+		defer iRows.Close()
+		for iRows.Next() {
+			inv, err := scanInvoiceRow(iRows)
+			if err != nil {
+				return application.LiffResidentPortalData{}, err
+			}
 			userInvoices = append(userInvoices, inv)
 			if inv.Status != "paid" {
 				unpaidTotal += inv.TotalPaid
 			}
 		}
+		if err := iRows.Err(); err != nil {
+			return application.LiffResidentPortalData{}, err
+		}
 	}
+
 	return application.LiffResidentPortalData{
-		Homeowner:   *selected,
+		Homeowner:   owner,
 		Meters:      userMeters,
 		Invoices:    userInvoices,
 		UnpaidTotal: math.Round(unpaidTotal*100) / 100,
