@@ -4,6 +4,10 @@
   "displayName": "Water Smart Bill — ระบบประปา อบต.",
   "loginTheme": "water-smart-bill",
   "sslRequired": "external",
+  "bruteForceProtected": true,
+  "failureFactor": 5,
+  "waitIncrementSeconds": 60,
+  "maxFailureWaitSeconds": 900,
   "components": {
     "org.keycloak.userprofile.UserProfileProvider": [
       {

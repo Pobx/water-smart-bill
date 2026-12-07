@@ -20,6 +20,7 @@
 | [0011](0011-new-features-debt-incident-report-ux-fixes.md) | ฟีเจอร์ใหม่จาก Feedback Review — Debt Management, Incident Reporting, Report Export และ UX Fixes | 2026-11-28 | **Accepted** |
 | [0012](0012-flutter-mobile-field-reader-and-native-bluetooth-printing.md) | ย้ายระบบจดมิเตอร์ภาคสนามและการพิมพ์บิล Bluetooth ไปสู่ Flutter Mobile App (Android 10+) | 2026-12-03 | **Accepted** |
 | [0013](0013-redis-hardening-and-staging-prod-isolation.md) | การเสริมความปลอดภัย Redis 3 ชั้น (`go-redis/v9` + ACL + Network Isolation) และการแยก Staging / Production บน VPS และ Firebase Multi-Site | 2026-12-06 | **Accepted** |
+| [0014](0014-multisite-vps-isolation-savepoint-sync-and-10s-timeout-budget.md) | โครงสร้าง 3 Sites/VPS (PostgreSQL 16 + Shared Keycloak 3 Realms), Savepoint Batch Sync, Timeout Budget `<= 10s` และ Cloudflare R2 Backup | 2026-12-07 | **Accepted** |
 
 ---
 

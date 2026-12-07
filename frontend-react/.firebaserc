@@ -5,11 +5,14 @@
   "targets": {
     "water-smart-bill": {
       "hosting": {
-        "prod": [
-          "water-smart-bill"
-        ],
         "staging": [
           "water-smart-bill-staging"
+        ],
+        "prod_site1": [
+          "water-smart-bill-prod-site1"
+        ],
+        "prod_site2": [
+          "water-smart-bill-prod-site2"
         ]
       }
     }

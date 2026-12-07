@@ -1,0 +1,69 @@
+# =============================================================================
+# Water Smart Bill — Shared PostgreSQL 16 Instance (4 Isolated DBs / VPS)
+#
+# Security & Isolation:
+#   - Attached ONLY to internal Docker network `wsbill_db_net` (internal: true).
+#   - NO public port 5432 published to the host or internet.
+#   - Each site gets its own database & least-privilege role:
+#       VPS #1: staging_db, prod_site1_db, prod_site2_db, keycloak_db
+#       VPS #2: prod_site1_db, prod_site2_db, prod_site3_db, keycloak_db
+#
+# Usage:
+#   docker network create --internal wsbill_db_net || true
+#   docker compose -p wsbill-postgres -f deploy/docker-compose.postgres.yml --env-file deploy/.env.postgres up -d
+# =============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: wsbill-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in deploy/.env.postgres}
+      POSTGRES_DB: postgres
+      SITE1_DB_NAME: ${SITE1_DB_NAME:-staging_db}
+      SITE1_DB_USER: ${SITE1_DB_USER:-staging_app}
+      SITE1_DB_PASSWORD: ${SITE1_DB_PASSWORD:?Set SITE1_DB_PASSWORD in deploy/.env.postgres}
+      SITE2_DB_NAME: ${SITE2_DB_NAME:-prod_site1_db}
+      SITE2_DB_USER: ${SITE2_DB_USER:-prod_site1_app}
+      SITE2_DB_PASSWORD: ${SITE2_DB_PASSWORD:?Set SITE2_DB_PASSWORD in deploy/.env.postgres}
+      SITE3_DB_NAME: ${SITE3_DB_NAME:-prod_site2_db}
+      SITE3_DB_USER: ${SITE3_DB_USER:-prod_site2_app}
+      SITE3_DB_PASSWORD: ${SITE3_DB_PASSWORD:?Set SITE3_DB_PASSWORD in deploy/.env.postgres}
+      KC_DB_NAME: ${KC_DB_NAME:-keycloak_db}
+      KC_DB_USER: ${KC_DB_USER:-kc_app}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:?Set KC_DB_PASSWORD in deploy/.env.postgres}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-1GB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-3GB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-8MB}
+      - -c
+      - maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-128MB}
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-100}
+      - -c
+      - log_min_duration_statement=500
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres/init-multisite.sh:/docker-entrypoint-initdb.d/01-init-multisite.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d postgres"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      wsbill_db_net:
+        aliases:
+          - wsbill-postgres
+
+networks:
+  wsbill_db_net:
+    external: true
+
+volumes:
+  pg_data:

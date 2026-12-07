@@ -1,24 +1,18 @@
 # =============================================================================
-# Water Smart Bill — Isolated Application Stack (Prod or Staging)
-# Services: Go Backend (GHCR image), Keycloak 26, Hardened Redis 7 (Internal ACL)
-#
-# Security Hardening (Defense-in-Depth):
-#   1. Dedicated `redis_net` (internal: true) shared ONLY between backend <-> redis.
-#      Caddy and Keycloak cannot route to redis:6379.
-#   2. Redis 7 ACL: `user default off`, `user backend` restricted to keyspace
-#      `~blacklist:* ~active_session:*` and commands `+ping +get +setex +exists +del`
-#      (FLUSHALL / FLUSHDB / CONFIG / SHUTDOWN / EVAL are blocked with NOPERM).
-#   3. `--maxmemory 256mb --maxmemory-policy volatile-ttl --appendonly yes`.
+# Water Smart Bill — Isolated Site Application Stack (staging / prod_site1 / prod_site2 / prod_site3)
+# Services: Go Backend (GHCR image) + Hardened Redis 7 (Internal ACL)
+# Connects to Shared PostgreSQL 16 (wsbill_db_net) & Shared Keycloak (wsbill_proxy_net)
 #
 # Usage (via deploy/scripts/deploy-vps.sh):
-#   STACK_ENV=staging docker compose -p wsbill-staging -f deploy/docker-compose.stack.yml --env-file deploy/.env.staging up -d
-#   STACK_ENV=prod    docker compose -p wsbill-prod    -f deploy/docker-compose.stack.yml --env-file deploy/.env.prod up -d
+#   STACK_ENV=staging    docker compose -p wsbill-staging    -f deploy/docker-compose.stack.yml --env-file deploy/.env.staging    up -d
+#   STACK_ENV=prod_site1 docker compose -p wsbill-prod_site1 -f deploy/docker-compose.stack.yml --env-file deploy/.env.prod_site1 up -d
+#   STACK_ENV=prod_site2 docker compose -p wsbill-prod_site2 -f deploy/docker-compose.stack.yml --env-file deploy/.env.prod_site2 up -d
 # =============================================================================
 
 services:
   redis:
     image: redis:7-alpine
-    container_name: wsbill-${STACK_ENV:?Set STACK_ENV=prod|staging}-redis
+    container_name: wsbill-${STACK_ENV:?Set STACK_ENV=staging|prod_site1|prod_site2|prod_site3}-redis
     restart: unless-stopped
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in deploy/.env.<env>}
@@ -39,48 +33,21 @@ services:
     networks:
       - redis_net
 
-  keycloak:
-    image: quay.io/keycloak/keycloak:26.0
-    container_name: wsbill-${STACK_ENV:?Set STACK_ENV=prod|staging}-keycloak
-    restart: unless-stopped
-    command: ["start", "--import-realm"]
-    environment:
-      KC_DB: postgres
-      KC_DB_URL: ${KEYCLOAK_DB_URL:?Set KEYCLOAK_DB_URL in deploy/.env.<env>}
-      KC_DB_USERNAME: ${KEYCLOAK_DB_USERNAME:?Set KEYCLOAK_DB_USERNAME in deploy/.env.<env>}
-      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?Set KEYCLOAK_DB_PASSWORD in deploy/.env.<env>}
-      KC_DB_SCHEMA: ${KEYCLOAK_DB_SCHEMA:-keycloak}
-      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:?Set KEYCLOAK_PUBLIC_URL in deploy/.env.<env>}
-      KC_HOSTNAME_STRICT: "true"
-      KC_PROXY_HEADERS: xforwarded
-      KC_HTTP_ENABLED: "true"
-      KC_HEALTH_ENABLED: "true"
-      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:?Set KEYCLOAK_ADMIN in deploy/.env.<env>}
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in deploy/.env.<env>}
-      JAVA_OPTS_APPEND: "${KEYCLOAK_JAVA_OPTS:--Xms384m -Xmx1024m}"
-    volumes:
-      - ./keycloak/realm-water.prod.json:/opt/keycloak/data/import/realm-water.json:ro
-      - ./keycloak/themes/water-smart-bill:/opt/keycloak/themes/water-smart-bill:ro
-    networks:
-      app_net: {}
-      wsbill_proxy_net:
-        aliases:
-          - wsbill-${STACK_ENV}-keycloak
-
   backend:
     image: ${BACKEND_IMAGE:-ghcr.io/pobx/water-smart-bill-backend}:${IMAGE_TAG:-latest}
-    container_name: wsbill-${STACK_ENV:?Set STACK_ENV=prod|staging}-backend
+    container_name: wsbill-${STACK_ENV:?Set STACK_ENV=staging|prod_site1|prod_site2|prod_site3}-backend
     restart: unless-stopped
     environment:
       HTTP_ADDR: ":8080"
       APP_ENV: ${APP_ENV:-production}
-      DATABASE_URL: ${SUPABASE_DATABASE_URL:?Set SUPABASE_DATABASE_URL in deploy/.env.<env>}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in deploy/.env.<env>}
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-8}
       REDIS_ADDR: "redis:6379"
       REDIS_USER: "backend"
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in deploy/.env.<env>}
-      KEYCLOAK_ISSUER: ${KEYCLOAK_PUBLIC_URL:?Set KEYCLOAK_PUBLIC_URL in deploy/.env.<env>}/realms/water-smart-bill
-      KEYCLOAK_JWKS_URL: http://keycloak:8080/realms/water-smart-bill/protocol/openid-connect/certs
-      KEYCLOAK_TOKEN_URL: http://keycloak:8080/realms/water-smart-bill/protocol/openid-connect/token
+      KEYCLOAK_ISSUER: ${KEYCLOAK_PUBLIC_URL:-https://auth.wsbill.tech}/realms/${KEYCLOAK_REALM:-${STACK_ENV}}
+      KEYCLOAK_JWKS_URL: http://wsbill-keycloak:8080/realms/${KEYCLOAK_REALM:-${STACK_ENV}}/protocol/openid-connect/certs
+      KEYCLOAK_TOKEN_URL: http://wsbill-keycloak:8080/realms/${KEYCLOAK_REALM:-${STACK_ENV}}/protocol/openid-connect/token
       KEYCLOAK_AUDIENCE: "water-api"
       KEYCLOAK_CLIENT_ID: "water-web"
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?Set CORS_ALLOWED_ORIGINS in deploy/.env.<env>}
@@ -88,18 +55,18 @@ services:
       redis:
         condition: service_healthy
     networks:
-      app_net: {}
       redis_net: {}
+      wsbill_db_net: {}
       wsbill_proxy_net:
         aliases:
           - wsbill-${STACK_ENV}-backend
 
 networks:
-  app_net:
-    driver: bridge
   redis_net:
     driver: bridge
     internal: true
+  wsbill_db_net:
+    external: true
   wsbill_proxy_net:
     external: true
 

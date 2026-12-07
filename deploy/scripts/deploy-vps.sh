@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Water Smart Bill — Deploy / Rollback Isolated Backend Stack on Hostinger VPS
+# Water Smart Bill — Deploy / Rollback Isolated Site Stack on Hostinger VPS
 #
-# Architecture on VPS:
-#   - Shared Reverse Proxy: deploy/docker-compose.proxy.yml  (-p wsbill-proxy)
-#   - Prod Stack:           deploy/docker-compose.stack.yml  (-p wsbill-prod,    deploy/.env.prod)
-#   - Staging Stack:        deploy/docker-compose.stack.yml  (-p wsbill-staging, deploy/.env.staging)
+# Architecture on VPS (up to 3 sites / VPS):
+#   - Shared Reverse Proxy: deploy/docker-compose.proxy.yml    (-p wsbill-proxy)
+#   - Shared PostgreSQL 16: deploy/docker-compose.postgres.yml (-p wsbill-postgres)
+#   - Shared Keycloak 26:   deploy/docker-compose.keycloak.yml (-p wsbill-keycloak)
+#   - Isolated Site Stacks: deploy/docker-compose.stack.yml    (-p wsbill-<env>)
+#       VPS #1: staging, prod_site1, prod_site2
+#       VPS #2: prod_site1, prod_site2, prod_site3
 #
-# Modes:
-#   1) Remote from laptop or CI (SSH into VPS):
-#      VPS_HOST=<IP> VPS_USER=root ./deploy/scripts/deploy-vps.sh --env staging [--tag <sha|latest>]
-#   2) Direct on VPS:
-#      ./deploy/scripts/deploy-vps.sh --local --env staging [--tag <sha|latest>]
+# Usage:
+#   VPS_HOST=<IP> VPS_USER=root ./deploy/scripts/deploy-vps.sh --env staging [--tag <sha|latest>]
+#   ./deploy/scripts/deploy-vps.sh --local --env prod_site1 [--tag <sha|latest>]
 # =============================================================================
 set -euo pipefail
 
@@ -27,17 +28,20 @@ while [[ $# -gt 0 ]]; do
     --env) TARGET_ENV="${2:-staging}"; shift 2 ;;
     --local) LOCAL_MODE=1; shift ;;
     -h|--help)
-      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "[ERR] Unknown option: $1" >&2; exit 1 ;;
   esac
 done
 
-if [[ "$TARGET_ENV" != "staging" && "$TARGET_ENV" != "prod" ]]; then
-  echo "[ERR] --env must be 'staging' or 'prod' (got: '$TARGET_ENV')" >&2
-  exit 1
-fi
+case "$TARGET_ENV" in
+  staging|prod_site1|prod_site2|prod_site3) ;;
+  *)
+    echo "[ERR] --env must be 'staging', 'prod_site1', 'prod_site2', or 'prod_site3' (got: '$TARGET_ENV')" >&2
+    exit 1
+    ;;
+esac
 
 run_deploy_on_vps() {
   cd "$APP_DIR"
@@ -47,13 +51,20 @@ run_deploy_on_vps() {
     exit 1
   fi
 
-  # Determine default health URL from env file or environment
+  # shellcheck disable=SC1090
+  set -a && source "$env_file" && set +a
+
   local health_url="$HEALTH_URL"
   if [[ -z "$health_url" ]]; then
-    if [[ "$TARGET_ENV" == "prod" ]]; then
-      health_url="https://api.wsbill.tech/healthz"
+    if [[ -n "${API_PUBLIC_URL:-}" ]]; then
+      health_url="${API_PUBLIC_URL%/}/healthz"
     else
-      health_url="https://staging.api.wsbill.tech/healthz"
+      case "$TARGET_ENV" in
+        staging)    health_url="https://staging.api.wsbill.tech/healthz" ;;
+        prod_site1) health_url="https://prod-site1.api.wsbill.tech/healthz" ;;
+        prod_site2) health_url="https://prod-site2.api.wsbill.tech/healthz" ;;
+        prod_site3) health_url="https://prod-site3.api.wsbill.tech/healthz" ;;
+      esac
     fi
   fi
 
@@ -61,37 +72,31 @@ run_deploy_on_vps() {
   git fetch origin main --depth 1
   git checkout origin/main -- \
     deploy/docker-compose.proxy.yml \
+    deploy/docker-compose.postgres.yml \
+    deploy/docker-compose.keycloak.yml \
     deploy/docker-compose.stack.yml \
     deploy/caddy/Caddyfile \
     deploy/keycloak/ \
+    deploy/postgres/ \
     deploy/scripts/
 
-  echo "==> Ensuring shared external network 'wsbill_proxy_net' exists..."
+  echo "==> Ensuring shared Docker networks exist..."
   docker network inspect wsbill_proxy_net >/dev/null 2>&1 || docker network create wsbill_proxy_net
+  docker network inspect wsbill_db_net    >/dev/null 2>&1 || docker network create --internal wsbill_db_net
 
-  # One-time graceful cleanup if migrating from legacy single-stack containers
-  local migrated_legacy=0
-  if docker ps -a --format '{{.Names}}' | grep -qx 'wsbill-backend'; then
-    echo "==> Migrating from legacy single-stack containers to isolated proxy + stacks..."
-    docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod down --remove-orphans || true
-    migrated_legacy=1
+  if [[ -f "deploy/.env.postgres" ]]; then
+    echo "==> Starting / verifying Shared PostgreSQL 16 (wsbill-postgres)..."
+    docker compose -p wsbill-postgres -f deploy/docker-compose.postgres.yml --env-file deploy/.env.postgres up -d --remove-orphans
+  fi
+
+  if [[ -f "deploy/.env.keycloak" ]]; then
+    echo "==> Starting / verifying Shared Keycloak 26 (wsbill-keycloak)..."
+    docker compose -p wsbill-keycloak -f deploy/docker-compose.keycloak.yml --env-file deploy/.env.keycloak up -d --remove-orphans
   fi
 
   echo "==> Starting / updating Shared Caddy Reverse Proxy..."
   docker compose -p wsbill-proxy -f deploy/docker-compose.proxy.yml --env-file "$env_file" up -d --remove-orphans
   docker exec wsbill-caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || true
-
-  # Keep Production online immediately if legacy prod was torn down during a staging deploy
-  if [[ "$migrated_legacy" -eq 1 && "$TARGET_ENV" == "staging" && -f "deploy/.env.prod" ]]; then
-    if grep -q '^REDIS_PASSWORD=' deploy/.env.prod && grep -q '^KEYCLOAK_PUBLIC_URL=' deploy/.env.prod; then
-      echo "==> Bringing up isolated prod stack 'wsbill-prod' so Production stays online..."
-      STACK_ENV="prod" IMAGE_TAG="$IMAGE_TAG" \
-        docker compose -p wsbill-prod -f deploy/docker-compose.stack.yml --env-file deploy/.env.prod up -d --remove-orphans
-    else
-      echo "[WARN] Legacy prod stack stopped for Shared Caddy migration, but deploy/.env.prod is missing REDIS_PASSWORD or KEYCLOAK_PUBLIC_URL." >&2
-      echo "       Add them to deploy/.env.prod and run deploy with target_env=prod to bring Production back up." >&2
-    fi
-  fi
 
   echo "==> Pulling backend image tag: $IMAGE_TAG (env=$TARGET_ENV)"
   STACK_ENV="$TARGET_ENV" IMAGE_TAG="$IMAGE_TAG" \
@@ -105,7 +110,7 @@ run_deploy_on_vps() {
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if curl -fsS --max-time 5 "$health_url" >/dev/null 2>&1; then
       echo "==> Health check PASSED ($health_url)"
-      ENV_FILE="$APP_DIR/$env_file" bash deploy/scripts/reconcile-keycloak-prod.sh
+      ENV_FILE="$APP_DIR/$env_file" bash deploy/scripts/reconcile-keycloak-prod.sh --realm "${KEYCLOAK_REALM:-$TARGET_ENV}"
       STACK_ENV="$TARGET_ENV" docker compose -p "wsbill-${TARGET_ENV}" -f deploy/docker-compose.stack.yml --env-file "$env_file" ps
       return 0
     fi
