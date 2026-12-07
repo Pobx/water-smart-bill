@@ -154,7 +154,11 @@ class BackendAuthRepository implements AuthRepository {
   }) {
     final status = e.response?.statusCode;
     final data = e.response?.data;
-    if (status == null) {
+    if (status == null ||
+        e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.sendTimeout ||
+        e.type == DioExceptionType.receiveTimeout ||
+        e.type == DioExceptionType.connectionError) {
       return const NetworkOfflineFailure(
         'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาตรวจสอบอินเทอร์เน็ตหรือ Wi-Fi',
       );
@@ -167,6 +171,16 @@ class BackendAuthRepository implements AuthRepository {
           : unauthorizedFallback;
       return InvalidGrantFailure(detail);
     }
-    return InvalidGrantFailure('เซิร์ฟเวอร์ขัดข้อง (HTTP $status) กรุณาลองใหม่');
+    if (status == 429) {
+      return const ServerFailure(
+        'มีคำขอจำนวนมาก กรุณารอสักครู่แล้วลองใหม่อีกครั้ง',
+      );
+    }
+    if (status >= 500 || status == 408) {
+      return ServerFailure(
+        'เซิร์ฟเวอร์ขัดข้องชั่วคราว (HTTP $status) กรุณาลองใหม่',
+      );
+    }
+    return ServerFailure('ไม่สามารถดำเนินการได้ (HTTP $status) กรุณาลองใหม่');
   }
 }

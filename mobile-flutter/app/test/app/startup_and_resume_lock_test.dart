@@ -236,5 +236,84 @@ void main() {
         '/reading/10',
       );
     });
+
+    testWidgets(
+        'PIN unlock navigates immediately offline-first without blocking on /sessions/verify',
+        (tester) async {
+      final tokenStore = _MockTokenStore();
+      final authRepo = _MockAuthRepository();
+      when(() => tokenStore.readSession())
+          .thenAnswer((_) async => sampleSession);
+
+      final pinKv = InMemoryPinKeyValueStore();
+      final pinService = PinStorageService(store: pinKv);
+      await pinService.setPin('123456');
+
+      final hangingVerify = Completer<ResponseBody>();
+      final hangingDio =
+          Dio(BaseOptions(baseUrl: 'https://staging.api.wsbill.tech'))
+            ..httpClientAdapter = _CallbackAdapter((options) {
+              if (options.path.contains('/sessions/verify')) {
+                return hangingVerify.future;
+              }
+              return Future.value(ResponseBody.fromString('{"ok":true}', 200));
+            });
+
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final container = ProviderContainer(
+        overrides: [
+          requireAuthOnStartProvider.overrideWithValue(true),
+          tokenStoreProvider.overrideWithValue(tokenStore),
+          authRepositoryProvider.overrideWithValue(authRepo),
+          pinStorageServiceProvider.overrideWithValue(pinService),
+          appDatabaseProvider.overrideWithValue(db),
+          apiDioProvider.overrideWithValue(hangingDio),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const WaterSmartBillApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(PinLockScreen), findsOneWidget);
+
+      for (final d in ['1', '2', '3', '4', '5', '6']) {
+        await tester.tap(find.byKey(Key('pin_key_$d')));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+
+      // Must navigate to /route immediately even though /sessions/verify has not completed.
+      final router = container.read(appRouterProvider);
+      expect(
+        router.routerDelegate.currentConfiguration.uri.toString(),
+        '/route',
+      );
+      hangingVerify.complete(ResponseBody.fromString('{"ok":true}', 200));
+      await tester.pumpAndSettle();
+    });
   });
+}
+
+class _CallbackAdapter implements HttpClientAdapter {
+  _CallbackAdapter(this._onFetch);
+
+  final Future<ResponseBody> Function(RequestOptions options) _onFetch;
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) =>
+      _onFetch(options);
 }

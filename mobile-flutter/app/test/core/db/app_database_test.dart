@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:app/core/db/app_database.dart';
 import 'package:app/core/db/database_provider.dart';
 import 'package:app/features/bootstrap/bootstrap.dart';
@@ -308,6 +310,147 @@ void main() {
 
       expect(await db.hasPendingSyncReadings(), isFalse);
       expect(await db.watchPendingSyncCount().first, 0);
+    });
+
+    test('beforeOpen enables foreign_keys, busy_timeout=5000, and WAL on file DB',
+        () async {
+      final tempDir = await Directory.systemTemp.createTemp('wsb_db_wal_test_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+      final fileDb = AppDatabase(
+        NativeDatabase(File('${tempDir.path}/test.sqlite')),
+      );
+      addTearDown(fileDb.close);
+
+      final fk = await fileDb.customSelect('PRAGMA foreign_keys;').getSingle();
+      final busy =
+          await fileDb.customSelect('PRAGMA busy_timeout;').getSingle();
+      final mode =
+          await fileDb.customSelect('PRAGMA journal_mode;').getSingle();
+
+      expect(fk.data.values.first, 1);
+      expect(busy.data.values.first, 5000);
+      expect(mode.data.values.first.toString().toLowerCase(), 'wal');
+    });
+
+    test(
+        'upsertBundle prunes stale/other-org orgProfiles, rateConfigs, and meters without deleting dirty unsynced readings',
+        () async {
+      // Seed Org 1 bundle (meters 101 & 102, rateConfig 5)
+      final org1Bundle = OfflineBundlePayload.fromJson(_sampleBundleJson());
+      await db.upsertBundle(org1Bundle, parseMeterRoutesResponse(_sampleRoutesJson()));
+
+      // Add a pending unsynced reading for meter 101 (Org 1)
+      await db.into(db.readings).insert(
+            ReadingsCompanion.insert(
+              clientReadingId: 'dirty-org1-101',
+              meterId: 101,
+              periodId: 11,
+              lastMeter: 120.0,
+              currentMeter: 140.0,
+              waterUsed: 20.0,
+              waterCharge: 130.0,
+              reserveFee: 15.0,
+              vatAmount: 10.15,
+              totalPaid: 155.15,
+              recordedAt: DateTime.utc(2026, 5, 2, 12, 0),
+              syncStatus: const Value('pending'),
+            ),
+          );
+
+      // Now pull a new bundle for Org 2 (orgId=2, rateConfig=99, only meter 201)
+      final org2Json = {
+        'organization': {
+          'id': 2,
+          'org_code': 'OBT-02',
+          'org_name': 'อบต. อื่น',
+          'org_address': '1 หมู่ 2',
+          'org_phone': '02-111-1111',
+          'vat': 7.0,
+          'meternumbercode': 'TW2',
+        },
+        'periods': [
+          {
+            'id': 20,
+            'org_id': 2,
+            'period_name': 'มิถุนายน 2569',
+            'start_date': '2026-06-01',
+            'end_date': '2026-06-30',
+            'status': 'active',
+          },
+        ],
+        'rate_config': {
+          'id': 99,
+          'org_id': 2,
+          'meter_type_id': 1,
+          'meter_type_name': 'มิเตอร์ 1/2 นิ้ว',
+          'pricing_type': 'progressive',
+          'reserve_fee': 20.0,
+          'vat': 7.0,
+          'tiers': [
+            {
+              'tier_order': 1,
+              'min_units': 0,
+              'max_units': null,
+              'rate_per_unit': 6.0,
+            },
+          ],
+        },
+        'zones': const <Map<String, dynamic>>[],
+        'meters': [
+          {
+            'meter_id': 201,
+            'org_id': 2,
+            'user_id': 2001,
+            'homeowner_name': 'ผู้ใช้ อบต. 2',
+            'homeowner_avatar_url': '',
+            'house_no': '99/1',
+            'meternumber': 'TW2-00201',
+            'undertake_zone_id': 2,
+            'zone_name': 'หมู่ 2',
+            'undertake_subzone_id': 2,
+            'subzone_name': '',
+            'metertype_id': 1,
+            'meter_type_name': '1/2 นิ้ว',
+            'status': 'active',
+            'cutmeter': '0',
+            'last_meter_recording': 10.0,
+            'route_id': 21,
+          },
+        ],
+      };
+
+      await db.upsertBundle(
+        OfflineBundlePayload.fromJson(org2Json),
+        const [],
+      );
+
+      // orgProfiles should only contain Org 2
+      final orgs = await db.select(db.orgProfiles).get();
+      expect(orgs.map((o) => o.orgId).toList(), [2]);
+
+      // rateConfigs and rateTiers should only contain rateConfig 99
+      final configs = await db.select(db.rateConfigs).get();
+      expect(configs.map((c) => c.id).toList(), [99]);
+      final tiers = await db.select(db.rateTiers).get();
+      expect(tiers.every((t) => t.rateConfigId == 99), isTrue);
+
+      // Clean stale meter 102 MUST be pruned; meter 201 is present;
+      // dirty meter 101 (with pending reading) MUST be preserved.
+      final storedMeters = await db.watchMeters().first;
+      final storedMeterIds = storedMeters.map((m) => m.meterId).toSet();
+      expect(storedMeterIds, contains(201));
+      expect(storedMeterIds, contains(101));
+      expect(storedMeterIds, isNot(contains(102)));
+
+      // Dirty unsynced reading MUST remain intact.
+      final storedReadings = await db.select(db.readings).get();
+      expect(storedReadings.map((r) => r.clientReadingId).toList(), [
+        'dirty-org1-101',
+      ]);
     });
   });
 

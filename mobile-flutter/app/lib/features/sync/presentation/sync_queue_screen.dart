@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:app/core/db/app_database.dart';
 import 'package:app/features/sync/application/sync_controller.dart';
 import 'package:app/shared/ui/shared_ui.dart';
@@ -18,11 +20,61 @@ class SyncQueueScreen extends ConsumerStatefulWidget {
 
 class _SyncQueueScreenState extends ConsumerState<SyncQueueScreen> {
   SyncQueueFilter _selectedFilter = SyncQueueFilter.pending;
+  Timer? _cooldownTimer;
+  DateTime? _trackedCooldownUntil;
+  int _cooldownSecondsLeft = 0;
+
+  @override
+  void dispose() {
+    _cooldownTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncCooldownTimer(DateTime? cooldownUntil, DateTime now) {
+    if (cooldownUntil == _trackedCooldownUntil) {
+      return;
+    }
+    _trackedCooldownUntil = cooldownUntil;
+    _cooldownTimer?.cancel();
+    _cooldownTimer = null;
+
+    if (cooldownUntil == null) {
+      _cooldownSecondsLeft = 0;
+      return;
+    }
+
+    final diff = cooldownUntil.difference(now);
+    final initialSeconds =
+        diff <= Duration.zero ? 0 : diff.inSeconds + 1;
+    _cooldownSecondsLeft = initialSeconds;
+
+    if (_cooldownSecondsLeft > 0) {
+      _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted) {
+          timer.cancel();
+          _cooldownTimer = null;
+          return;
+        }
+        setState(() {
+          _cooldownSecondsLeft =
+              _cooldownSecondsLeft > 1 ? _cooldownSecondsLeft - 1 : 0;
+          if (_cooldownSecondsLeft == 0) {
+            timer.cancel();
+            _cooldownTimer = null;
+          }
+        });
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final tokens = AppColorTokens.of(context);
     final syncState = ref.watch(syncControllerProvider);
+    final now = ref.read(syncClockProvider)();
+    _syncCooldownTimer(syncState.cooldownUntil, now);
+    final cooldownRemaining = _cooldownSecondsLeft;
+    final isInCooldown = cooldownRemaining > 0;
     final readingsAsync = ref.watch(syncQueueReadingsProvider);
     final meterMap = ref.watch(syncQueueMeterMapProvider).asData?.value ??
         const <int, Meter>{};
@@ -83,6 +135,17 @@ class _SyncQueueScreenState extends ConsumerState<SyncQueueScreen> {
                       ),
                     ],
                   ),
+                  if (syncState.errorMessage != null &&
+                      syncState.errorMessage!.isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.xs),
+                    Text(
+                      syncState.errorMessage!,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: tokens.destructive,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ],
                   if (syncState.nextBackoff != null) ...[
                     const SizedBox(height: AppSpacing.xs),
                     Text(
@@ -95,14 +158,14 @@ class _SyncQueueScreenState extends ConsumerState<SyncQueueScreen> {
                   ],
                   const SizedBox(height: AppSpacing.md),
                   AppButton(
-                    label: syncState.isInCooldown
-                        ? 'รอซิงค์อีกครั้ง (${syncState.cooldownRemainingSeconds} วิ)'
+                    label: isInCooldown
+                        ? 'รอซิงค์อีกครั้ง ($cooldownRemaining วิ)'
                         : 'ซิงค์ตอนนี้',
                     icon: Icons.cloud_upload_outlined,
                     isLoading: syncState.isSyncing,
                     fullWidth: true,
                     onPressed: (pendingItems.isEmpty && failedItems.isEmpty) ||
-                            syncState.isInCooldown ||
+                            isInCooldown ||
                             syncState.isSyncing
                         ? null
                         : () {

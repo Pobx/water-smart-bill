@@ -53,6 +53,15 @@ class PinVerifyResult {
   final bool lockedOut;
 }
 
+class PinStorageException implements Exception {
+  const PinStorageException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'PinStorageException: $message';
+}
+
 /// Stores and verifies a 6-digit app PIN using a random salt + SHA-256 hash.
 /// Never stores plaintext PINs. Locks out after [maxAttempts] wrong tries.
 class PinStorageService {
@@ -83,8 +92,23 @@ class PinStorageService {
     }
     final salt = _generateSalt();
     final digest = _hashPin(salt, pin);
-    await _store.write(_hashKey, '$salt:$digest');
-    await _store.delete(_attemptsKey);
+    try {
+      await _store.write(_hashKey, '$salt:$digest');
+    } catch (_) {
+      await clearPin();
+      try {
+        await _store.write(_hashKey, '$salt:$digest');
+      } catch (_) {
+        throw const PinStorageException(
+          'ไม่สามารถบันทึกรหัส PIN ในพื้นที่ปลอดภัยได้ กรุณาลองใหม่อีกครั้ง',
+        );
+      }
+    }
+    try {
+      await _store.delete(_attemptsKey);
+    } catch (_) {
+      // Best-effort counter reset.
+    }
   }
 
   Future<PinVerifyResult> verifyPin(String pin) async {
@@ -137,7 +161,11 @@ class PinStorageService {
     if (lockedOut) {
       await clearPin();
     } else {
-      await _store.write(_attemptsKey, nextAttempts.toString());
+      try {
+        await _store.write(_attemptsKey, nextAttempts.toString());
+      } catch (_) {
+        // Best-effort persistence when Keystore write fails transiently.
+      }
     }
 
     return PinVerifyResult(

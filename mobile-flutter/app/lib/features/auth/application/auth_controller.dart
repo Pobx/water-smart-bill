@@ -36,10 +36,16 @@ class AuthController extends Notifier<AuthState> {
   /// Restores any previously persisted session from secure storage.
   Future<void> restoreSession() async {
     state = const AuthLoading();
-    final stored = await _tokenStore.readSession();
-    if (stored != null) {
-      state = AuthAuthenticated(stored);
-    } else {
+    try {
+      final stored = await _tokenStore.readSession();
+      if (!ref.mounted) return;
+      if (stored != null) {
+        state = AuthAuthenticated(stored);
+      } else {
+        state = const AuthUnauthenticated();
+      }
+    } catch (_) {
+      if (!ref.mounted) return;
       state = const AuthUnauthenticated();
     }
   }
@@ -50,10 +56,20 @@ class AuthController extends Notifier<AuthState> {
     try {
       final session = await _authRepository.loginWithPkce();
       await _tokenStore.writeSession(session);
+      if (!ref.mounted) return session;
       state = AuthAuthenticated(session);
       return session;
     } on AuthFailure catch (failure) {
+      if (!ref.mounted) return null;
       state = AuthUnauthenticated(lastFailure: failure);
+      return null;
+    } catch (_) {
+      if (!ref.mounted) return null;
+      state = const AuthUnauthenticated(
+        lastFailure: ServerFailure(
+          'ไม่สามารถบันทึกข้อมูลการเข้าสู่ระบบได้ กรุณาลองใหม่อีกครั้ง',
+        ),
+      );
       return null;
     }
   }
@@ -71,10 +87,20 @@ class AuthController extends Notifier<AuthState> {
         password: password,
       );
       await _tokenStore.writeSession(session);
+      if (!ref.mounted) return session;
       state = AuthAuthenticated(session);
       return session;
     } on AuthFailure catch (failure) {
+      if (!ref.mounted) return null;
       state = AuthUnauthenticated(lastFailure: failure);
+      return null;
+    } catch (_) {
+      if (!ref.mounted) return null;
+      state = const AuthUnauthenticated(
+        lastFailure: ServerFailure(
+          'ไม่สามารถบันทึกข้อมูลการเข้าสู่ระบบได้ กรุณาลองใหม่อีกครั้ง',
+        ),
+      );
       return null;
     }
   }
@@ -82,9 +108,9 @@ class AuthController extends Notifier<AuthState> {
   /// Single-flight token refresh shared across concurrent 401 callers.
   ///
   /// CRITICAL offline rule:
-  /// - [NetworkOfflineFailure] MUST NOT log out the user or clear tokens so
-  ///   field staff can continue recording meters offline.
-  /// - [InvalidGrantFailure] clears tokens and transitions to
+  /// - [NetworkOfflineFailure] and [ServerFailure] MUST NOT log out the user
+  ///   or clear tokens so field staff can continue recording meters offline.
+  /// - [InvalidGrantFailure] clears tokens and PIN and transitions to
   ///   [AuthUnauthenticated].
   Future<AuthSession?> refreshSessionSingleFlight() {
     final existing = _inFlightRefresh;
@@ -108,6 +134,7 @@ class AuthController extends Notifier<AuthState> {
       _ => await _tokenStore.readSession(),
     };
 
+    if (!ref.mounted) return null;
     if (currentSession == null || currentSession.refreshToken.isEmpty) {
       state = const AuthUnauthenticated();
       return null;
@@ -116,16 +143,37 @@ class AuthController extends Notifier<AuthState> {
     try {
       final refreshed =
           await _authRepository.refreshSession(currentSession.refreshToken);
-      await _tokenStore.writeSession(refreshed);
+      try {
+        await _tokenStore.writeSession(refreshed);
+      } catch (_) {
+        // Keep refreshed session in memory even if Keystore write fails.
+      }
+      if (!ref.mounted) return refreshed;
       state = AuthAuthenticated(refreshed);
       return refreshed;
     } on NetworkOfflineFailure {
       // Keep AuthAuthenticated intact so offline meter reading continues.
-      state = AuthAuthenticated(currentSession);
+      if (ref.mounted) {
+        state = AuthAuthenticated(currentSession);
+      }
+      return null;
+    } on ServerFailure {
+      // Transient 5xx / 429 outage: preserve local tokens for offline work.
+      if (ref.mounted) {
+        state = AuthAuthenticated(currentSession);
+      }
       return null;
     } on InvalidGrantFailure catch (failure) {
       await _tokenStore.clearSession();
+      await ref.read(pinControllerProvider.notifier).clearPin();
+      if (!ref.mounted) return null;
       state = AuthUnauthenticated(lastFailure: failure);
+      return null;
+    } catch (_) {
+      // Unknown unexpected error during refresh: preserve offline session.
+      if (ref.mounted) {
+        state = AuthAuthenticated(currentSession);
+      }
       return null;
     }
   }

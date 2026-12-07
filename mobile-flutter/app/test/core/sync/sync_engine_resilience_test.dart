@@ -5,7 +5,12 @@ import 'package:app/core/sync/sync_engine.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:workmanager/workmanager.dart';
+
+class _MockWorkmanager extends Mock implements Workmanager {}
 
 class _StubAdapter implements HttpClientAdapter {
   _StubAdapter(this._handler);
@@ -239,6 +244,87 @@ void main() {
           .getSingle();
       expect(okRow.syncStatus, 'synced');
       expect(badRow.syncStatus, 'failed');
+    });
+
+    for (final authStatus in [401, 403]) {
+      test(
+          'treats HTTP $authStatus as retryable pending (does NOT poison batch to failed)',
+          () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        await _insertPendingReading(
+          db,
+          clientReadingId: 'r-$authStatus',
+          meterId: 10,
+          currentMeter: 150,
+        );
+
+        final scheduler = _FakeScheduler();
+        final dio = Dio(BaseOptions(baseUrl: 'https://staging.api.wsbill.tech'))
+          ..httpClientAdapter = _StubAdapter(
+            (_) => ResponseBody.fromString(
+              jsonEncode({'title': 'Unauthorized'}),
+              authStatus,
+              headers: {
+                Headers.contentTypeHeader: ['application/json'],
+              },
+            ),
+          );
+
+        final engine = SyncEngine(
+          database: db,
+          dio: dio,
+          backgroundScheduler: scheduler,
+          jitterProvider: () => 0.0,
+        );
+
+        final result = await engine.syncPending();
+        expect(result.failedCount, 0);
+        expect(result.pendingRemaining, 1);
+        expect(result.nextBackoff, const Duration(seconds: 5));
+
+        final row = await (db.select(db.readings)
+              ..where((r) => r.clientReadingId.equals('r-$authStatus')))
+            .getSingle();
+        expect(row.syncStatus, 'pending');
+        expect(row.syncAttempts, 1);
+      });
+    }
+
+    test(
+        'WorkmanagerSyncScheduler catches PlatformException in scheduleRetry and registerPeriodicSync',
+        () async {
+      final mockWm = _MockWorkmanager();
+      when(
+        () => mockWm.registerPeriodicTask(
+          any(),
+          any(),
+          frequency: any(named: 'frequency'),
+          initialDelay: any(named: 'initialDelay'),
+          existingWorkPolicy: any(named: 'existingWorkPolicy'),
+          constraints: any(named: 'constraints'),
+        ),
+      ).thenThrow(
+        PlatformException(code: 'not_initialized', message: 'not initialized'),
+      );
+      when(
+        () => mockWm.registerOneOffTask(
+          any(),
+          any(),
+          initialDelay: any(named: 'initialDelay'),
+          existingWorkPolicy: any(named: 'existingWorkPolicy'),
+          constraints: any(named: 'constraints'),
+        ),
+      ).thenThrow(
+        PlatformException(code: 'not_initialized', message: 'not initialized'),
+      );
+
+      final scheduler = WorkmanagerSyncScheduler(workmanager: mockWm);
+      await expectLater(scheduler.registerPeriodicSync(), completes);
+      await expectLater(
+        scheduler.scheduleRetry(const Duration(seconds: 5)),
+        completes,
+      );
     });
   });
 }
