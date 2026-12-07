@@ -22,6 +22,11 @@ on:
           - prod_site1
           - prod_site2
         default: staging
+      skip_loadtest:
+        description: "Skip Staging post-deploy k6 load & chaos test (emergency hotfix only)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -186,8 +191,110 @@ jobs:
           echo "summary=${SUMMARY}" >> "$GITHUB_OUTPUT"
           exit "$RC"
 
+  post-deploy-loadtest:
+    needs: [deploy-vps, post-deploy-smoke]
+    if: ${{ needs.deploy-vps.result == 'success' && needs.post-deploy-smoke.result == 'success' && (github.event.inputs.target_env || 'staging') == 'staging' && github.event.inputs.skip_loadtest != true }}
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 15
+    outputs:
+      loadtest_summary: ${{ steps.loadtest.outputs.summary }}
+      duration: ${{ steps.loadtest.outputs.duration }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run Staging Post-Deployment k6 Load & Chaos Test
+        id: loadtest
+        env:
+          API_BASE_URL: https://staging.api.wsbill.tech
+          STAGING_TEST_USERNAME: ${{ secrets.STAGING_TEST_USERNAME || 'qa_automate_admin' }}
+          STAGING_TEST_PASSWORD: ${{ secrets.STAGING_TEST_PASSWORD }}
+          K6_DEVICE_ID: k6-loadtest-ci
+        run: |
+          START_EPOCH=$(date +%s)
+          if [[ -z "$STAGING_TEST_PASSWORD" ]]; then
+            echo "[ERR] Missing STAGING_TEST_PASSWORD secret in staging environment" >&2
+            echo "summary=FAILED: Missing STAGING_TEST_PASSWORD" >> "$GITHUB_OUTPUT"
+            echo "duration=0s" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          LOGIN_PAYLOAD=$(jq -n \
+            --arg u "$STAGING_TEST_USERNAME" \
+            --arg p "$STAGING_TEST_PASSWORD" \
+            --arg d "$K6_DEVICE_ID" \
+            '{username: $u, password: $p, device_id: $d}')
+
+          LOGIN_RESP=$(curl -fsS --max-time 20 -X POST "${API_BASE_URL}/api/v1/auth/login" \
+            -H 'Content-Type: application/json' \
+            -H "X-Device-Id: ${K6_DEVICE_ID}" \
+            -d "$LOGIN_PAYLOAD")
+
+          TOKEN=$(printf '%s' "$LOGIN_RESP" | jq -r '.access_token // empty')
+          if [[ -z "$TOKEN" ]]; then
+            echo "[ERR] Failed to obtain access token from ${API_BASE_URL}/api/v1/auth/login" >&2
+            echo "summary=FAILED: Staging login failed" >> "$GITHUB_OUTPUT"
+            echo "duration=0s" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "::add-mask::${TOKEN}"
+
+          set +e
+          k6 run \
+            -e TARGET_API_URL="${API_BASE_URL}" \
+            -e BEARER_TOKEN="${TOKEN}" \
+            -e DEVICE_ID="${K6_DEVICE_ID}" \
+            --summary-export=/tmp/k6-summary.json \
+            deploy/loadtest/k6-staging-load-and-chaos.js
+          RC=$?
+          set -e
+
+          ELAPSED=$(( $(date +%s) - START_EPOCH ))
+          if (( ELAPSED >= 60 )); then
+            DUR="$((ELAPSED / 60))m $((ELAPSED % 60))s"
+          else
+            DUR="${ELAPSED}s"
+          fi
+
+          if [[ -f /tmp/k6-summary.json ]]; then
+            TOTAL_REQS=$(jq -r '.metrics.http_reqs.values.count // .metrics.http_reqs.count // 0' /tmp/k6-summary.json)
+            PEAK_P95=$(jq -r '(.metrics["http_req_duration{scenario:realistic_peak}"].values["p(95)"] // .metrics["http_req_duration{scenario:realistic_peak}"]["p(95)"] // .metrics.http_req_duration.values["p(95)"] // .metrics.http_req_duration["p(95)"] // 0) | (. * 100 | round / 100)' /tmp/k6-summary.json)
+            ERR_500=$(jq -r '.metrics.server_500_errors.values.rate // .metrics.server_500_errors.value // 0' /tmp/k6-summary.json)
+            STATUS_WORD="PASS"
+            [[ "$RC" -ne 0 ]] && STATUS_WORD="FAILED"
+            SUMMARY="${STATUS_WORD}: ${TOTAL_REQS} reqs, realistic_peak p95=${PEAK_P95}ms, 500_rate=${ERR_500}"
+            {
+              echo "### Staging Post-Deploy k6 Load & Chaos Test (${STATUS_WORD})"
+              echo "| Metric | Value |"
+              echo "| :--- | :--- |"
+              echo "| Total Requests | \`${TOTAL_REQS}\` |"
+              echo "| realistic_peak p95 | \`${PEAK_P95} ms\` (budget <= 10000 ms) |"
+              echo "| server_500_errors rate | \`${ERR_500}\` (budget == 0) |"
+              echo "| Duration | \`${DUR}\` |"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            SUMMARY="FAILED: k6 did not emit /tmp/k6-summary.json (exit ${RC})"
+          fi
+
+          echo "duration=${DUR}" >> "$GITHUB_OUTPUT"
+          echo "summary=${SUMMARY}" >> "$GITHUB_OUTPUT"
+          exit "$RC"
+
+      - name: Upload k6 Summary Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-staging-loadtest-summary-${{ github.run_id }}
+          path: /tmp/k6-summary.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   notify-slack:
-    needs: [test-and-build, deploy-vps, post-deploy-smoke]
+    needs: [test-and-build, deploy-vps, post-deploy-smoke, post-deploy-loadtest]
     if: always()
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.target_env || 'staging' }}
@@ -204,7 +311,9 @@ jobs:
           DEPLOY_RESULT: ${{ needs.deploy-vps.result }}
           SMOKE_RESULT: ${{ needs.post-deploy-smoke.result }}
           SMOKE_SUMMARY: ${{ needs.post-deploy-smoke.outputs.smoke_summary }}
-          DURATION: ${{ needs.post-deploy-smoke.outputs.duration || 'N/A' }}
+          LOADTEST_RESULT: ${{ needs.post-deploy-loadtest.result }}
+          LOADTEST_SUMMARY: ${{ needs.post-deploy-loadtest.outputs.loadtest_summary }}
+          DURATION: ${{ needs.post-deploy-loadtest.outputs.duration || needs.post-deploy-smoke.outputs.duration || 'N/A' }}
           IMAGE_TAG: ${{ github.event.inputs.image_tag || needs.test-and-build.outputs.image_tag || 'latest' }}
           SERVICE_NAME: water-smart-bill-backend
           ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod_site1') && 'PROD_SITE1' || ((github.event.inputs.target_env == 'prod_site2') && 'PROD_SITE2' || 'STAGING') }}
@@ -219,8 +328,8 @@ jobs:
         run: |
           chmod +x deploy/scripts/notify-slack.sh
           if [[ "$TARGET_ENV" == "staging" ]]; then
-            export ARTIFACTS_NOTE="Backend Deploy + Staging Smoke Test (Image: ${IMAGE_TAG})"
-            if [[ "$DEPLOY_RESULT" == "success" && "$SMOKE_RESULT" == "success" && ( "$BUILD_RESULT" == "success" || "$BUILD_RESULT" == "skipped" ) ]]; then
+            export ARTIFACTS_NOTE="Backend Deploy + Smoke + k6 Load Test (Image: ${IMAGE_TAG}${LOADTEST_SUMMARY:+ | ${LOADTEST_SUMMARY}})"
+            if [[ "$DEPLOY_RESULT" == "success" && "$SMOKE_RESULT" == "success" && ( "$LOADTEST_RESULT" == "success" || "$LOADTEST_RESULT" == "skipped" ) && ( "$BUILD_RESULT" == "success" || "$BUILD_RESULT" == "skipped" ) ]]; then
               ./deploy/scripts/notify-slack.sh --type smoke --status success
             else
               if [[ "$BUILD_RESULT" != "success" && "$BUILD_RESULT" != "skipped" ]]; then
@@ -229,9 +338,12 @@ jobs:
               elif [[ "$DEPLOY_RESULT" != "success" ]]; then
                 export FAILED_STAGE="Hostinger VPS Deploy / Health Check (${DEPLOY_RESULT})"
                 export ERROR_SUMMARY="VPS deployment or healthz check failed (${DEPLOY_RESULT}). Inspect deploy-vps logs."
-              else
+              elif [[ "$SMOKE_RESULT" != "success" ]]; then
                 export FAILED_STAGE="Staging Post-Deploy Smoke Test (${SMOKE_RESULT})"
                 export ERROR_SUMMARY="${SMOKE_SUMMARY:-Staging smoke test failed. Inspect post-deploy-smoke logs.}"
+              else
+                export FAILED_STAGE="Staging Post-Deploy k6 Load & Chaos Test (${LOADTEST_RESULT})"
+                export ERROR_SUMMARY="${LOADTEST_SUMMARY:-Staging k6 load test failed. Inspect post-deploy-loadtest logs.}"
               fi
               ./deploy/scripts/notify-slack.sh --type smoke --status failed
             fi
