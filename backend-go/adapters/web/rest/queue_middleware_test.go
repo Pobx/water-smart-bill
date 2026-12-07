@@ -12,7 +12,7 @@ import (
 
 func TestWithConcurrencyQueue_Returns503AndRetryAfterWhenFull(t *testing.T) {
 	e := echo.New()
-	started := make(chan struct{})
+	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 
 	e.GET("/heavy", func(c echo.Context) error {
