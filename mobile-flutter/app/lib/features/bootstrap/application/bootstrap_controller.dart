@@ -14,8 +14,8 @@ final apiDioProvider = Provider<Dio>((ref) {
   final dio = Dio(
     BaseOptions(
       baseUrl: AppConfig.apiBaseUrl,
-      connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 30),
+      connectTimeout: const Duration(seconds: 8),
+      receiveTimeout: const Duration(seconds: 12),
     ),
   );
   dio.interceptors.add(
@@ -87,21 +87,41 @@ final bootstrapControllerProvider =
   BootstrapController.new,
 );
 
+/// Minimum interval between consecutive offline-bundle refreshes to protect
+/// the backend from rapid repeated downloads.
+const Duration kBootstrapRefreshCooldown = Duration(seconds: 30);
+
 /// Riverpod controller orchestrating offline bundle download and local DB
 /// ingestion.
 class BootstrapController extends Notifier<BootstrapState> {
   BootstrapRepository get _repository => ref.read(bootstrapRepositoryProvider);
   bool _silentInFlight = false;
+  DateTime? _lastSuccessfulRefreshAt;
 
   @override
   BootstrapState build() => const BootstrapIdle();
 
-  Future<BootstrapResult?> refreshBundle({int? zoneId}) async {
+  bool get isInCooldown => cooldownRemainingSeconds > 0;
+
+  int get cooldownRemainingSeconds {
+    final last = _lastSuccessfulRefreshAt;
+    if (last == null) return 0;
+    final elapsed = DateTime.now().difference(last);
+    if (elapsed >= kBootstrapRefreshCooldown) return 0;
+    return (kBootstrapRefreshCooldown - elapsed).inSeconds + 1;
+  }
+
+  Future<BootstrapResult?> refreshBundle({
+    int? zoneId,
+    bool force = false,
+  }) async {
     if (state is BootstrapLoading) return null;
+    if (!force && isInCooldown) return null;
     state = const BootstrapLoading();
     try {
       final result = await _repository.fetchAndIngestBundle(zoneId: zoneId);
       if (!ref.mounted) return null;
+      _lastSuccessfulRefreshAt = DateTime.now();
       state = BootstrapReady(result);
       return result;
     } on DioException catch (e) {
@@ -117,12 +137,17 @@ class BootstrapController extends Notifier<BootstrapState> {
 
   /// Background stale-while-revalidate refresh when cached local data already
   /// exists. Never flashes loading skeletons or error screens when offline.
-  Future<BootstrapResult?> silentRefresh({int? zoneId}) async {
+  Future<BootstrapResult?> silentRefresh({
+    int? zoneId,
+    bool force = false,
+  }) async {
     if (_silentInFlight || state is BootstrapLoading) return null;
+    if (!force && isInCooldown) return null;
     _silentInFlight = true;
     try {
       final result = await _repository.fetchAndIngestBundle(zoneId: zoneId);
       if (!ref.mounted) return null;
+      _lastSuccessfulRefreshAt = DateTime.now();
       state = BootstrapReady(result);
       return result;
     } catch (_) {

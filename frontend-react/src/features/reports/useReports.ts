@@ -30,21 +30,34 @@ export function useReports(options: UseReportsOptions = {}) {
   const [loading, setLoading] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
   const requestSeqRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
+  const hasMountedRef = useRef(false)
 
   const reload = useCallback(
     async (overrideFrom?: string, overrideTo?: string): Promise<CollectionSummaryReport | null> => {
       const targetFrom = overrideFrom ?? from
       const targetTo = overrideTo ?? to
+      abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
+
       const reqId = ++requestSeqRef.current
       setLoading(true)
       setError(null)
       try {
-        const data = await fetchCollectionReport({ from: targetFrom, to: targetTo }, token)
+        const data = await fetchCollectionReport(
+          { from: targetFrom, to: targetTo },
+          token,
+          controller.signal
+        )
         if (requestSeqRef.current === reqId) {
           setReport(data)
         }
         return data
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return null
+        }
         if (requestSeqRef.current === reqId) {
           const msg = err instanceof Error ? err.message : 'ไม่สามารถโหลดรายงานการรับชำระได้'
           setError(msg)
@@ -60,8 +73,22 @@ export function useReports(options: UseReportsOptions = {}) {
   )
 
   useEffect(() => {
-    if (autoFetch) {
+    if (!autoFetch) {
+      return
+    }
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true
       void reload()
+      return () => {
+        abortRef.current?.abort()
+      }
+    }
+    const timer = window.setTimeout(() => {
+      void reload()
+    }, 400)
+    return () => {
+      window.clearTimeout(timer)
+      abortRef.current?.abort()
     }
   }, [autoFetch, reload])
 

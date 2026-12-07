@@ -577,10 +577,18 @@ type OfflineSyncBatchCommand struct {
 	Readings []RecordMeterReadingCommand `json:"readings"`
 }
 
+type OfflineSyncFailedItem struct {
+	ClientReadingID string `json:"client_reading_id"`
+	MeterID         int64  `json:"meter_id"`
+	Code            string `json:"code"`
+	Message         string `json:"message"`
+}
+
 type OfflineSyncBatchResult struct {
-	TotalReceived int            `json:"total_received"`
-	SyncedCount   int            `json:"synced_count"`
-	Invoices      []WaterInvoice `json:"invoices"`
+	TotalReceived int                     `json:"total_received"`
+	SyncedCount   int                     `json:"synced_count"`
+	Invoices      []WaterInvoice          `json:"invoices"`
+	FailedItems   []OfflineSyncFailedItem `json:"failed_items,omitempty"`
 }
 
 type OfflineBundle struct {

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -714,7 +715,7 @@ func (s *Store) RecordMeterReading(_ context.Context, orgID int64, _ int64, cmd 
 
 	meterIdx := -1
 	for i := range s.meters {
-		if s.meters[i].MeterID == cmd.MeterID {
+		if s.meters[i].MeterID == cmd.MeterID && (orgID == 0 || s.meters[i].OrgID == orgID) {
 			meterIdx = i
 			break
 		}
@@ -907,6 +908,116 @@ func (s *Store) ListInvoices(_ context.Context, _ *int64, status string, periodI
 		}
 		if periodID != nil && *periodID > 0 && inv.PeriodID != *periodID {
 			continue
+		}
+		out = append(out, inv)
+	}
+	return out, nil
+}
+
+func (s *Store) SyncOfflineReadings(ctx context.Context, orgID int64, recorderID int64, readings []application.RecordMeterReadingCommand) (application.OfflineSyncBatchResult, error) {
+	res := application.OfflineSyncBatchResult{
+		TotalReceived: len(readings),
+		Invoices:      []application.WaterInvoice{},
+	}
+	for _, r := range readings {
+		if _, err := r.IsValid(); err != nil {
+			res.FailedItems = append(res.FailedItems, application.OfflineSyncFailedItem{
+				ClientReadingID: strings.TrimSpace(r.ClientReadingID),
+				MeterID:         r.MeterID,
+				Code:            "INVALID_READING",
+				Message:         err.Error(),
+			})
+			continue
+		}
+		inv, err := s.RecordMeterReading(ctx, orgID, recorderID, r)
+		if err != nil {
+			code := "SYNC_ERROR"
+			switch {
+			case errors.Is(err, application.ErrNotFound):
+				code = "METER_NOT_FOUND"
+			case errors.Is(err, application.ErrBadRequest):
+				code = "INVALID_METER_READING"
+			case errors.Is(err, application.ErrConflict):
+				code = "CONFLICT"
+			}
+			res.FailedItems = append(res.FailedItems, application.OfflineSyncFailedItem{
+				ClientReadingID: strings.TrimSpace(r.ClientReadingID),
+				MeterID:         r.MeterID,
+				Code:            code,
+				Message:         err.Error(),
+			})
+			continue
+		}
+		res.SyncedCount++
+		res.Invoices = append(res.Invoices, inv)
+	}
+	return res, nil
+}
+
+func (s *Store) ListUnpaidArrearsByOrg(_ context.Context, orgID *int64, excludePeriodID *int64) ([]application.WaterInvoice, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []application.WaterInvoice{}
+	for _, inv := range s.invoices {
+		if orgID != nil && *orgID > 0 && inv.OrgID != *orgID {
+			continue
+		}
+		st := strings.ToLower(strings.TrimSpace(inv.Status))
+		if st != "invoice" && st != "owe" {
+			continue
+		}
+		if excludePeriodID != nil && *excludePeriodID > 0 && inv.PeriodID == *excludePeriodID {
+			continue
+		}
+		out = append(out, inv)
+	}
+	return out, nil
+}
+
+func (s *Store) ListInvoicesByReportFilter(_ context.Context, orgID *int64, filter application.CollectionReportFilter) ([]application.WaterInvoice, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st := strings.ToLower(strings.TrimSpace(filter.Status))
+	out := []application.WaterInvoice{}
+	for _, inv := range s.invoices {
+		if orgID != nil && *orgID > 0 && inv.OrgID != *orgID {
+			continue
+		}
+		if st != "" && strings.ToLower(inv.Status) != st {
+			continue
+		}
+		if filter.PeriodID != nil && *filter.PeriodID > 0 && inv.PeriodID != *filter.PeriodID {
+			continue
+		}
+		if filter.FromDate != nil || filter.ToDate != nil {
+			raw := strings.TrimSpace(inv.PaidAt)
+			if raw == "" {
+				raw = strings.TrimSpace(inv.RecordedAt)
+			}
+			var ts time.Time
+			var ok bool
+			for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05-07", "2006-01-02"} {
+				if parsed, err := time.Parse(layout, raw); err == nil {
+					ts = parsed
+					ok = true
+					break
+				}
+			}
+			if !ok && len(raw) >= 10 {
+				if parsed, err := time.Parse("2006-01-02", raw[:10]); err == nil {
+					ts = parsed
+					ok = true
+				}
+			}
+			if !ok {
+				continue
+			}
+			if filter.FromDate != nil && ts.Before(*filter.FromDate) {
+				continue
+			}
+			if filter.ToDate != nil && ts.After(*filter.ToDate) {
+				continue
+			}
 		}
 		out = append(out, inv)
 	}
@@ -1561,10 +1672,6 @@ func (s *Store) findLiffPortalLocked(lineUserID, meterNumber, houseNo string) (a
 				break
 			}
 		}
-	}
-	if owner == nil && len(s.homeowners) > 0 {
-		u := s.homeowners[0]
-		owner = &u
 	}
 	if owner == nil {
 		return application.LiffResidentPortalData{}, application.ErrNotFound

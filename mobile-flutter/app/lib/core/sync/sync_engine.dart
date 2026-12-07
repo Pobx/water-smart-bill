@@ -109,10 +109,12 @@ class WorkmanagerSyncScheduler implements BackgroundSyncScheduler {
     Duration frequency = const Duration(minutes: 15),
   }) async {
     try {
+      final jitterDelay = Duration(seconds: 1 + math.Random().nextInt(5));
       await _workmanager.registerPeriodicTask(
         SyncBackgroundTasks.periodicUniqueName,
         SyncBackgroundTasks.taskName,
         frequency: frequency,
+        initialDelay: jitterDelay,
         existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
         constraints: Constraints(networkType: NetworkType.connected),
       );
@@ -151,6 +153,29 @@ class WorkmanagerSyncScheduler implements BackgroundSyncScheduler {
 ///    `pending` with exponential backoff.
 ///
 /// Evidence hygiene: never logs bearer tokens, homeowner PII, or GPS coords.
+/// Parses an HTTP `Retry-After` header (either integer seconds or HTTP-date)
+/// clamped to `[0, kSyncMaxBackoff]`. Returns `null` if absent or invalid.
+Duration? parseRetryAfterHeader(Headers? headers, DateTime now) {
+  final raw = headers?.value('retry-after')?.trim();
+  if (raw == null || raw.isEmpty) {
+    return null;
+  }
+  final seconds = int.tryParse(raw);
+  if (seconds != null) {
+    final clamped = seconds.clamp(0, kSyncMaxBackoff.inSeconds);
+    return Duration(seconds: clamped);
+  }
+  try {
+    final target = HttpDate.parse(raw).toUtc();
+    final diff = target.difference(now.toUtc());
+    if (diff.isNegative) return Duration.zero;
+    if (diff > kSyncMaxBackoff) return kSyncMaxBackoff;
+    return diff;
+  } catch (_) {
+    return null;
+  }
+}
+
 class SyncEngine {
   SyncEngine({
     required AppDatabase database,
@@ -159,12 +184,17 @@ class SyncEngine {
     DateTime Function()? now,
     int batchSize = kSyncBatchSize,
     BackgroundSyncScheduler? backgroundScheduler,
+    double Function()? jitterProvider,
   })  : _db = database,
         _dio = dio,
         _photoFileReader = photoFileReader ?? _defaultPhotoFileReader,
         _now = now ?? (() => DateTime.now().toUtc()),
         _batchSize = batchSize,
-        _backgroundScheduler = backgroundScheduler;
+        _backgroundScheduler = backgroundScheduler,
+        _jitterProvider = jitterProvider ?? _defaultJitter;
+
+  static double _defaultJitter() =>
+      (math.Random().nextDouble() * 0.4) - 0.2; // [-0.2, +0.2]
 
   final AppDatabase _db;
   final Dio _dio;
@@ -172,6 +202,7 @@ class SyncEngine {
   final DateTime Function() _now;
   final int _batchSize;
   final BackgroundSyncScheduler? _backgroundScheduler;
+  final double Function() _jitterProvider;
 
   Future<SyncRunResult>? _inFlightSync;
 
@@ -357,8 +388,9 @@ class SyncEngine {
         );
 
         final invoiceByClientId = _parseInvoicesByClientId(response.data);
+        final failedByClientId = _parseFailedItemsByClientId(response.data);
 
-        // Step 3: Match response invoices by client_reading_id.
+        // Step 3: Match response invoices & per-item failures by client_reading_id.
         var matchedInBatch = 0;
         var hasUnmatched = false;
         var unmatchedMaxAttempts = 1;
@@ -366,6 +398,25 @@ class SyncEngine {
           for (final reading in batch) {
             final inv = invoiceByClientId[reading.clientReadingId];
             if (inv == null) {
+              final failedItem = failedByClientId[reading.clientReadingId];
+              if (failedItem != null) {
+                final itemMsg = _formatFailedItemMessage(failedItem);
+                lastError = itemMsg;
+                await (_db.update(_db.readings)
+                      ..where(
+                        (r) =>
+                            r.clientReadingId.equals(reading.clientReadingId),
+                      ))
+                    .write(
+                  ReadingsCompanion(
+                    syncStatus: const Value('failed'),
+                    syncAttempts: Value(reading.syncAttempts + 1),
+                    lastError: Value(itemMsg),
+                  ),
+                );
+                failedCount++;
+                continue;
+              }
               hasUnmatched = true;
               final nextAttempts = reading.syncAttempts + 1;
               if (nextAttempts > unmatchedMaxAttempts) {
@@ -478,7 +529,15 @@ class SyncEngine {
               );
             }
           });
-          nextBackoff = computeSyncBackoff(maxAttempts);
+          final jitteredBackoff = computeSyncBackoff(
+            maxAttempts,
+            jitterFactor: _jitterProvider(),
+          );
+          final retryAfter = parseRetryAfterHeader(e.response?.headers, _now());
+          nextBackoff =
+              (retryAfter != null && retryAfter > jitteredBackoff)
+                  ? retryAfter
+                  : jitteredBackoff;
           await _backgroundScheduler?.scheduleRetry(nextBackoff);
           break;
         }
@@ -607,8 +666,45 @@ class SyncEngine {
     return result;
   }
 
+  Map<String, Map<String, dynamic>> _parseFailedItemsByClientId(dynamic data) {
+    final result = <String, Map<String, dynamic>>{};
+    if (data is! Map<String, dynamic>) {
+      return result;
+    }
+    final failedItems = data['failed_items'];
+    if (failedItems is! List) {
+      return result;
+    }
+    for (final item in failedItems) {
+      if (item is Map<String, dynamic>) {
+        final clientId = item['client_reading_id'] as String?;
+        if (clientId != null && clientId.isNotEmpty) {
+          result[clientId] = item;
+        }
+      }
+    }
+    return result;
+  }
+
+  String _formatFailedItemMessage(Map<String, dynamic> failedItem) {
+    final code = (failedItem['code'] as String? ?? '').trim();
+    return switch (code) {
+      'METER_NOT_FOUND' => 'ไม่พบข้อมูลมิเตอร์ในระบบ',
+      'INVALID_METER_READING' => 'เลขมิเตอร์น้อยกว่าค่าที่บันทึกไว้ในระบบ',
+      'DUPLICATE_INVOICE_NO' => 'เลขที่ใบแจ้งหนี้ซ้ำซ้อนในระบบ',
+      'INVALID_READING' => 'ข้อมูลการจดมิเตอร์ไม่ถูกต้อง',
+      _ => 'ไม่สามารถซิงค์รายการนี้ได้ กรุณาตรวจสอบข้อมูล',
+    };
+  }
+
+  /// Permanent client errors (4xx) EXCEPT 408 (Request Timeout) and 429
+  /// (Too Many Requests), which are retryable transient conditions.
   bool _isClientError(int? statusCode) =>
-      statusCode != null && statusCode >= 400 && statusCode < 500;
+      statusCode != null &&
+      statusCode >= 400 &&
+      statusCode < 500 &&
+      statusCode != 408 &&
+      statusCode != 429;
 
   /// Produces a safe, concise error string without ever leaking bearer tokens,
   /// request payloads, homeowner PII, or GPS coordinates.
@@ -621,8 +717,14 @@ class SyncEngine {
       if (statusCode == 401 || statusCode == 403) {
         return 'HTTP $statusCode: ไม่มีสิทธิ์เข้าถึงระบบ';
       }
+      if (statusCode == 408) {
+        return 'หมดเวลาการเชื่อมต่อเซิร์ฟเวอร์ กรุณารอสักครู่';
+      }
       if (statusCode == 409) {
         return 'HTTP 409: ข้อมูลซ้ำซ้อนหรือไม่สอดคล้องกับเซิร์ฟเวอร์';
+      }
+      if (statusCode == 429) {
+        return 'เซิร์ฟเวอร์มีคำขอจำนวนมาก ระบบจะส่งให้อัตโนมัติอีกครั้ง';
       }
       if (statusCode >= 400 && statusCode < 500) {
         return 'HTTP $statusCode: คำขอไม่สำเร็จ';

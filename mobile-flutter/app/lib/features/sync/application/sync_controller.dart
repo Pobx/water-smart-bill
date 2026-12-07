@@ -60,6 +60,9 @@ final lastSyncAtProvider = StreamProvider<DateTime?>((ref) {
       .map((row) => row == null ? null : DateTime.tryParse(row.value));
 });
 
+/// Minimum cooldown after a manual bulk sync run to prevent rapid button spam.
+const Duration kSyncManualCooldown = Duration(seconds: 15);
+
 /// UI state for [SyncController].
 @immutable
 class SyncUiState {
@@ -68,12 +71,24 @@ class SyncUiState {
     this.lastResult,
     this.nextBackoff,
     this.errorMessage,
+    this.cooldownUntil,
   });
 
   final bool isSyncing;
   final SyncRunResult? lastResult;
   final Duration? nextBackoff;
   final String? errorMessage;
+  final DateTime? cooldownUntil;
+
+  int get cooldownRemainingSeconds {
+    final until = cooldownUntil;
+    if (until == null) return 0;
+    final remaining = until.difference(DateTime.now());
+    if (remaining <= Duration.zero) return 0;
+    return remaining.inSeconds + 1;
+  }
+
+  bool get isInCooldown => cooldownRemainingSeconds > 0;
 
   SyncUiState copyWith({
     bool? isSyncing,
@@ -82,6 +97,8 @@ class SyncUiState {
     bool clearNextBackoff = false,
     String? errorMessage,
     bool clearErrorMessage = false,
+    DateTime? cooldownUntil,
+    bool clearCooldownUntil = false,
   }) {
     return SyncUiState(
       isSyncing: isSyncing ?? this.isSyncing,
@@ -89,6 +106,9 @@ class SyncUiState {
       nextBackoff: clearNextBackoff ? null : (nextBackoff ?? this.nextBackoff),
       errorMessage:
           clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
+      cooldownUntil: clearCooldownUntil
+          ? null
+          : (cooldownUntil ?? this.cooldownUntil),
     );
   }
 }
@@ -105,8 +125,16 @@ class SyncController extends Notifier<SyncUiState> {
   @override
   SyncUiState build() => const SyncUiState();
 
-  /// Triggers an immediate single-flight sync run.
-  Future<SyncRunResult> syncNow() async {
+  /// Triggers an immediate single-flight sync run with a 15-second cooldown
+  /// after completion (bypassed only for explicit single-item retries).
+  Future<SyncRunResult> syncNow({bool bypassCooldown = false}) async {
+    if (state.isSyncing) {
+      return state.lastResult ?? const SyncRunResult();
+    }
+    if (!bypassCooldown && state.isInCooldown) {
+      return state.lastResult ?? const SyncRunResult();
+    }
+
     state = state.copyWith(
       isSyncing: true,
       clearErrorMessage: true,
@@ -114,6 +142,9 @@ class SyncController extends Notifier<SyncUiState> {
 
     try {
       final result = await _engine.syncPending();
+      final shouldCooldown = result.syncedCount > 0 ||
+          result.syncedWithDiffCount > 0 ||
+          result.nextBackoff != null;
       state = state.copyWith(
         isSyncing: false,
         lastResult: result,
@@ -121,6 +152,9 @@ class SyncController extends Notifier<SyncUiState> {
         clearNextBackoff: result.nextBackoff == null,
         errorMessage: result.lastError,
         clearErrorMessage: result.lastError == null,
+        cooldownUntil:
+            shouldCooldown ? DateTime.now().add(kSyncManualCooldown) : null,
+        clearCooldownUntil: !shouldCooldown,
       );
       return result;
     } catch (_) {
@@ -134,7 +168,7 @@ class SyncController extends Notifier<SyncUiState> {
   }
 
   /// Resets a failed reading (and failed photo upload, if any) back to
-  /// `pending` and immediately triggers [syncNow].
+  /// `pending` and immediately triggers [syncNow] bypassing the bulk cooldown.
   Future<SyncRunResult> retryFailedReading(String clientReadingId) async {
     final existing = await (_db.select(_db.readings)
           ..where((r) => r.clientReadingId.equals(clientReadingId)))
@@ -156,6 +190,6 @@ class SyncController extends Notifier<SyncUiState> {
       );
     }
 
-    return syncNow();
+    return syncNow(bypassCooldown: true);
   }
 }

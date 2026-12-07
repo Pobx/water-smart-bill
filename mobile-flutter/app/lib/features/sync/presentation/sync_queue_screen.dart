@@ -95,13 +95,21 @@ class _SyncQueueScreenState extends ConsumerState<SyncQueueScreen> {
                   ],
                   const SizedBox(height: AppSpacing.md),
                   AppButton(
-                    label: 'ซิงค์ตอนนี้',
+                    label: syncState.isInCooldown
+                        ? 'รอซิงค์อีกครั้ง (${syncState.cooldownRemainingSeconds} วิ)'
+                        : 'ซิงค์ตอนนี้',
                     icon: Icons.cloud_upload_outlined,
                     isLoading: syncState.isSyncing,
                     fullWidth: true,
-                    onPressed: () {
-                      ref.read(syncControllerProvider.notifier).syncNow();
-                    },
+                    onPressed: (pendingItems.isEmpty && failedItems.isEmpty) ||
+                            syncState.isInCooldown ||
+                            syncState.isSyncing
+                        ? null
+                        : () {
+                            ref
+                                .read(syncControllerProvider.notifier)
+                                .syncNow();
+                          },
                   ),
                 ],
               ),

@@ -31,7 +31,8 @@ export interface CollectionReportParams {
 
 export async function fetchCollectionReport(
   params: CollectionReportParams = {},
-  token?: string
+  token?: string,
+  signal?: AbortSignal
 ): Promise<CollectionSummaryReport> {
   const queryParams = new URLSearchParams()
   if (params.from) {
@@ -49,6 +50,7 @@ export async function fetchCollectionReport(
   const query = queryParams.toString() ? `?${queryParams.toString()}` : ''
   return apiRequest<CollectionSummaryReport>(`/api/v1/tabwater/reports/collections${query}`, {
     token,
+    signal,
   })
 }
 

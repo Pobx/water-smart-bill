@@ -406,7 +406,10 @@ void main() {
         );
 
         final first = await engine.syncPending();
-        expect(first.nextBackoff, const Duration(seconds: 5));
+        expect(
+          first.nextBackoff?.inMilliseconds,
+          inInclusiveRange(4000, 6000),
+        );
         expect(first.pendingRemaining, 1);
 
         var row = await (db.select(db.readings)
@@ -416,9 +419,12 @@ void main() {
         expect(row.syncAttempts, 1);
         expect(row.lastError, isNotNull);
 
-        // Second consecutive 503 doubles backoff to 10s
+        // Second consecutive 503 doubles backoff to ~10s (±20% jitter)
         final second = await engine.syncPending();
-        expect(second.nextBackoff, const Duration(seconds: 10));
+        expect(
+          second.nextBackoff?.inMilliseconds,
+          inInclusiveRange(8000, 12000),
+        );
 
         row = await (db.select(db.readings)
               ..where((r) => r.clientReadingId.equals('read-503')))
@@ -663,8 +669,15 @@ void main() {
         );
 
         final errResult = await failingEngine.syncPending();
-        expect(errResult.nextBackoff, const Duration(seconds: 5));
-        expect(scheduler.scheduledRetries, [const Duration(seconds: 5)]);
+        expect(
+          errResult.nextBackoff?.inMilliseconds,
+          inInclusiveRange(4000, 6000),
+        );
+        expect(scheduler.scheduledRetries, hasLength(1));
+        expect(
+          scheduler.scheduledRetries.first.inMilliseconds,
+          inInclusiveRange(4000, 6000),
+        );
 
         final revertedRow = await (db.select(db.readings)
               ..where((r) => r.clientReadingId.equals('read-format-error')))
@@ -698,8 +711,15 @@ void main() {
         addTearDown(container.dispose);
 
         final result = await container.read(syncEngineProvider).syncPending();
-        expect(result.nextBackoff, const Duration(seconds: 5));
-        expect(scheduler.scheduledRetries, [const Duration(seconds: 5)]);
+        expect(
+          result.nextBackoff?.inMilliseconds,
+          inInclusiveRange(4000, 6000),
+        );
+        expect(scheduler.scheduledRetries, hasLength(1));
+        expect(
+          scheduler.scheduledRetries.first.inMilliseconds,
+          inInclusiveRange(4000, 6000),
+        );
       },
     );
   });
