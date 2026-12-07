@@ -572,6 +572,26 @@ void main() {
       expect(restored, isNull);
       verify(() => mockStorage.delete(key: any(named: 'key'))).called(1);
     });
+
+    test(
+        'clears storage and returns null on PlatformException (Keystore/backup mismatch)',
+        () async {
+      final mockStorage = MockFlutterSecureStorage();
+      when(() => mockStorage.read(key: any(named: 'key'))).thenThrow(
+        PlatformException(
+          code: 'read_error',
+          message: 'javax.crypto.AEADBadTagException',
+        ),
+      );
+      when(() => mockStorage.delete(key: any(named: 'key')))
+          .thenAnswer((_) async {});
+
+      final store = SecureTokenStore(storage: mockStorage);
+      final restored = await store.readSession();
+
+      expect(restored, isNull);
+      verify(() => mockStorage.delete(key: any(named: 'key'))).called(1);
+    });
   });
 
   group('LoginScreen', () {

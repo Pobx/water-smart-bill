@@ -88,7 +88,18 @@ class PinStorageService {
   }
 
   Future<PinVerifyResult> verifyPin(String pin) async {
-    final stored = await _store.read(_hashKey);
+    final String? stored;
+    try {
+      stored = await _store.read(_hashKey);
+    } catch (_) {
+      await clearPin();
+      return const PinVerifyResult(
+        verified: false,
+        remainingAttempts: 0,
+        lockedOut: true,
+      );
+    }
+
     if (stored == null || !stored.contains(':')) {
       return const PinVerifyResult(
         verified: false,
@@ -103,7 +114,9 @@ class PinStorageService {
     final actualDigest = _hashPin(salt, pin);
 
     if (_constantTimeEquals(expectedDigest, actualDigest)) {
-      await _store.delete(_attemptsKey);
+      try {
+        await _store.delete(_attemptsKey);
+      } catch (_) {}
       return PinVerifyResult(
         verified: true,
         remainingAttempts: maxAttempts,
@@ -111,7 +124,12 @@ class PinStorageService {
       );
     }
 
-    final prevAttempts = int.tryParse(await _store.read(_attemptsKey) ?? '') ?? 0;
+    int prevAttempts = 0;
+    try {
+      prevAttempts = int.tryParse(await _store.read(_attemptsKey) ?? '') ?? 0;
+    } catch (_) {
+      prevAttempts = 0;
+    }
     final nextAttempts = prevAttempts + 1;
     final remaining = max(0, maxAttempts - nextAttempts);
     final lockedOut = remaining == 0;

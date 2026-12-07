@@ -15,9 +15,36 @@ import 'package:go_router/go_router.dart';
 /// secure-storage channels.
 final requireAuthOnStartProvider = Provider<bool>((ref) => false);
 
+class PostUnlockLocationNotifier extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void save(String? location) => state = location;
+
+  String? consume() {
+    final target = state;
+    state = null;
+    return target;
+  }
+
+  void clear() => state = null;
+}
+
+final postUnlockLocationProvider =
+    NotifierProvider<PostUnlockLocationNotifier, String?>(
+  PostUnlockLocationNotifier.new,
+);
+
+bool _isAuthOrPinRoute(String location) {
+  return location == '/splash' ||
+      location == '/login' ||
+      location == '/' ||
+      location.startsWith('/pin/');
+}
+
 final appRouterProvider = Provider<GoRouter>((ref) {
   final requireAuth = ref.watch(requireAuthOnStartProvider);
-  final initial = requireAuth ? '/login' : '/route';
+  final initial = requireAuth ? '/splash' : '/route';
 
   return GoRouter(
     initialLocation: initial,
@@ -25,6 +52,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/',
         redirect: (_, _) => initial,
+      ),
+      GoRoute(
+        path: '/splash',
+        builder: (context, state) => const _AuthSplashScreen(),
       ),
       GoRoute(
         path: '/login',
@@ -71,10 +102,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             }
             if (!context.mounted) return;
             if (ref.read(authControllerProvider) is AuthAuthenticated) {
-              context.go('/route');
+              final target =
+                  ref.read(postUnlockLocationProvider.notifier).consume();
+              context.go(
+                (target != null && !_isAuthOrPinRoute(target))
+                    ? target
+                    : '/route',
+              );
             }
           },
           onForceRelogin: (message) async {
+            ref.read(postUnlockLocationProvider.notifier).clear();
+            ref.read(pinControllerProvider.notifier).clearBackgroundTimestamp();
             await ref
                 .read(authControllerProvider.notifier)
                 .forceLogout(reason: message);
@@ -180,24 +219,30 @@ class _WaterSmartBillAppState extends ConsumerState<WaterSmartBillApp>
     _startupChecked = true;
     if (!ref.read(requireAuthOnStartProvider)) return;
 
-    await ref.read(authControllerProvider.notifier).restoreSession();
-    if (!mounted) return;
-    final authState = ref.read(authControllerProvider);
     final router = ref.read(appRouterProvider);
-
-    if (authState is AuthAuthenticated) {
-      final pinStatus =
-          await ref.read(pinControllerProvider.notifier).checkStatus();
+    try {
+      await ref.read(authControllerProvider.notifier).restoreSession();
       if (!mounted) return;
-      if (pinStatus == PinStatus.locked) {
-        router.go('/pin/unlock');
-      } else if (pinStatus == PinStatus.notSet) {
-        router.go('/pin/setup');
+      final authState = ref.read(authControllerProvider);
+
+      if (authState is AuthAuthenticated) {
+        final pinStatus =
+            await ref.read(pinControllerProvider.notifier).checkStatus();
+        if (!mounted) return;
+        if (pinStatus == PinStatus.locked) {
+          router.go('/pin/unlock');
+        } else if (pinStatus == PinStatus.notSet) {
+          router.go('/pin/setup');
+        } else {
+          router.go('/route');
+        }
       } else {
-        router.go('/route');
+        router.go('/login');
       }
-    } else {
-      router.go('/login');
+    } catch (_) {
+      if (mounted) {
+        router.go('/login');
+      }
     }
   }
 
@@ -214,11 +259,26 @@ class _WaterSmartBillAppState extends ConsumerState<WaterSmartBillApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        ref.read(requireAuthOnStartProvider) &&
-        ref.read(authControllerProvider) is AuthAuthenticated) {
+    if (!ref.read(requireAuthOnStartProvider)) return;
+    if (ref.read(authControllerProvider) is! AuthAuthenticated) return;
+
+    if (state == AppLifecycleState.paused) {
+      ref.read(pinControllerProvider.notifier).handleAppPaused();
+    } else if (state == AppLifecycleState.resumed) {
       // Approach 2 single-device enforcement: verify active session on resume.
       _verifySessionOnResume();
+
+      final shouldLock =
+          ref.read(pinControllerProvider.notifier).shouldLockOnResume();
+      if (shouldLock) {
+        final router = ref.read(appRouterProvider);
+        final currentLocation =
+            router.routerDelegate.currentConfiguration.uri.toString();
+        if (!_isAuthOrPinRoute(currentLocation)) {
+          ref.read(postUnlockLocationProvider.notifier).save(currentLocation);
+          router.go('/pin/unlock');
+        }
+      }
     }
   }
 
@@ -231,6 +291,8 @@ class _WaterSmartBillAppState extends ConsumerState<WaterSmartBillApp>
       if (requireAuth &&
           previous is AuthAuthenticated &&
           next is AuthUnauthenticated) {
+        ref.read(postUnlockLocationProvider.notifier).clear();
+        ref.read(pinControllerProvider.notifier).clearBackgroundTimestamp();
         router.go('/login');
       }
     });
@@ -300,6 +362,59 @@ class _AppBottomNavShell extends ConsumerWidget {
             icon: Icon(Icons.settings_outlined),
             selectedIcon: Icon(Icons.settings),
             label: 'ตั้งค่า',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AuthSplashScreen extends StatelessWidget {
+  const _AuthSplashScreen();
+
+  static const Color _splashNavy = Color(0xFF0B1E3D);
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      key: const Key('auth_splash_screen'),
+      backgroundColor: _splashNavy,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.asset(
+            'assets/images/splash.jpg',
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => const ColoredBox(color: _splashNavy),
+          ),
+          SafeArea(
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 48),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: Color(0xFF38BDF8),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      'กำลังตรวจสอบสิทธิ์...',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: Colors.white.withValues(alpha: 0.88),
+                            fontWeight: FontWeight.w500,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ],
       ),

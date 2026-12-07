@@ -18,7 +18,16 @@ class SecureTokenStore implements TokenStore {
 
   @override
   Future<AuthSession?> readSession() async {
-    final raw = await _storage.read(key: storageKey);
+    final String? raw;
+    try {
+      raw = await _storage.read(key: storageKey);
+    } catch (_) {
+      // Android Keystore / Auto Backup mismatch (e.g. AEADBadTagException)
+      // or platform channel failure: clear corrupted entry and fall back to login.
+      await clearSession();
+      return null;
+    }
+
     if (raw == null || raw.isEmpty) {
       return null;
     }
@@ -47,6 +56,10 @@ class SecureTokenStore implements TokenStore {
 
   @override
   Future<void> clearSession() async {
-    await _storage.delete(key: storageKey);
+    try {
+      await _storage.delete(key: storageKey);
+    } catch (_) {
+      // Best-effort cleanup when Keystore is corrupted or unavailable.
+    }
   }
 }
