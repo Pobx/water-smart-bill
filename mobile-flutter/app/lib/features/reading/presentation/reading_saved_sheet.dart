@@ -11,11 +11,13 @@ class ReadingSavedSheet extends StatelessWidget {
     required this.saved,
     this.onNext,
     this.onViewList,
+    this.onReprint,
   });
 
   final ReadingSaved saved;
   final VoidCallback? onNext;
   final VoidCallback? onViewList;
+  final VoidCallback? onReprint;
 
   @override
   Widget build(BuildContext context) {
@@ -23,7 +25,16 @@ class ReadingSavedSheet extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final snapshot = saved.receiptSnapshot;
 
-    return SafeArea(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        final exitHandler = onViewList ?? onNext;
+        if (exitHandler != null) {
+          exitHandler();
+        }
+      },
+      child: SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -144,8 +155,21 @@ class ReadingSavedSheet extends StatelessWidget {
               fullWidth: true,
               onPressed: onViewList ?? () => Navigator.of(context).pop(),
             ),
+            if (onReprint != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              AppButton(
+                key: const ValueKey('reprint_receipt_button'),
+                label: 'พิมพ์สำเนา',
+                icon: Icons.print_outlined,
+                variant: AppButtonVariant.secondary,
+                size: AppButtonSize.lg,
+                fullWidth: true,
+                onPressed: onReprint,
+              ),
+            ],
           ],
         ),
+      ),
       ),
     );
   }

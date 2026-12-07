@@ -54,17 +54,17 @@ WaterBillBreakdown calculateProgressiveWaterBill({
   required double reserveFee,
   required double vatPercent,
 }) {
-  final safeReserve = _round2(math.max(0.0, reserveFee));
   final safeVatPercent = math.max(0.0, vatPercent);
 
   if (unitsUsed <= 0 || tiers.isEmpty) {
-    final vat = _round2((safeReserve * safeVatPercent) / 100.0);
+    final sub = math.max(0.0, reserveFee);
+    final vat = _round2((sub * safeVatPercent) / 100.0);
     return WaterBillBreakdown(
-      unitsUsed: _round2(math.max(0.0, unitsUsed)),
+      unitsUsed: math.max(0.0, unitsUsed),
       waterCharge: 0.0,
-      reserveFee: safeReserve,
+      reserveFee: _round2(sub),
       vatAmount: vat,
-      totalPayable: _round2(safeReserve + vat),
+      totalPayable: _round2(sub + vat),
     );
   }
 
@@ -79,18 +79,23 @@ WaterBillBreakdown calculateProgressiveWaterBill({
     if (remaining <= 0) break;
     final double tierCapacity;
     final maxUnits = tier.maxUnits;
-    if (maxUnits == null || maxUnits <= 0) {
+    if (maxUnits == null) {
       tierCapacity = remaining;
+    } else if (maxUnits <= 0) {
+      tierCapacity = 0.0;
     } else {
       final bandWidth = math.max(0, maxUnits - prevMax).toDouble();
       tierCapacity = math.min(remaining, bandWidth);
-      prevMax = maxUnits;
+      if (maxUnits > prevMax) {
+        prevMax = maxUnits;
+      }
     }
     charge += tierCapacity * tier.ratePerUnit;
     remaining -= tierCapacity;
   }
 
   final roundedCharge = _round2(charge);
+  final safeReserve = _round2(math.max(0.0, reserveFee));
   final subTotal = roundedCharge + safeReserve;
   final vat = _round2((subTotal * safeVatPercent) / 100.0);
 

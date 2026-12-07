@@ -4,6 +4,7 @@ import 'package:app/app/app.dart';
 import 'package:app/core/db/app_database.dart';
 import 'package:app/core/db/database_provider.dart';
 import 'package:app/features/bootstrap/bootstrap.dart';
+import 'package:app/features/printing/printing.dart';
 import 'package:app/features/reading/reading.dart';
 import 'package:app/shared/ui/shared_ui.dart';
 import 'package:billing_core/billing_core.dart' as billing;
@@ -12,6 +13,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:thermal_printing/thermal_printing.dart' as tp;
 
 final _uuidV4Regex = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
@@ -607,6 +609,100 @@ void main() {
         expect(job.readingId, first.clientReadingId);
       }
     });
+
+    test(
+        're-opening a local pending reading keeps original baseline, allows downward typo fix, and computes accurate waterUsed',
+        () async {
+      await _seedReadingTestData(db);
+      final repo = ReadingRepository(db);
+      final initialCtx = await repo.loadContext(101);
+      expect(initialCtx.effectiveLastMeter, 120.0);
+
+      // Save an over-typed pending reading: 135 over baseline 120
+      await repo.saveReading(
+        context: initialCtx,
+        currentMeter: 135.0,
+        breakdown: const billing.WaterBillBreakdown(
+          unitsUsed: 15.0,
+          waterCharge: 80.0,
+          reserveFee: 15.0,
+          vatAmount: 6.65,
+          totalPayable: 101.65,
+        ),
+        enqueuePrint: false,
+      );
+
+      // Re-open meter 101 in the same period: baseline must still be 120.0, NOT 135.0
+      final reopenedCtx = await repo.loadContext(101);
+      expect(reopenedCtx.effectiveLastMeter, 120.0);
+
+      // Lower the typo from 135 -> 130 (waterUsed = 10, not blocked!)
+      await repo.saveReading(
+        context: reopenedCtx,
+        currentMeter: 130.0,
+        breakdown: const billing.WaterBillBreakdown(
+          unitsUsed: 10.0,
+          waterCharge: 50.0,
+          reserveFee: 15.0,
+          vatAmount: 4.55,
+          totalPayable: 69.55,
+        ),
+        enqueuePrint: false,
+      );
+
+      final rowAfterDownward = await (db.select(db.readings)
+            ..where((r) => r.meterId.equals(101)))
+          .getSingle();
+      expect(rowAfterDownward.lastMeter, 120.0);
+      expect(rowAfterDownward.currentMeter, 130.0);
+      expect(rowAfterDownward.waterUsed, 10.0);
+
+      // Re-open again and raise to 140 -> lastMeter remains 120.0, waterUsed = 20.0
+      final reopenedAgain = await repo.loadContext(101);
+      expect(reopenedAgain.effectiveLastMeter, 120.0);
+      await repo.saveReading(
+        context: reopenedAgain,
+        currentMeter: 140.0,
+        breakdown: const billing.WaterBillBreakdown(
+          unitsUsed: 20.0,
+          waterCharge: 110.0,
+          reserveFee: 15.0,
+          vatAmount: 8.75,
+          totalPayable: 133.75,
+        ),
+        enqueuePrint: false,
+      );
+
+      final rowAfterUpward = await (db.select(db.readings)
+            ..where((r) => r.meterId.equals(101)))
+          .getSingle();
+      expect(rowAfterUpward.lastMeter, 120.0);
+      expect(rowAfterUpward.currentMeter, 140.0);
+      expect(rowAfterUpward.waterUsed, 20.0);
+    });
+
+    test('ReadingReceiptSnapshot.fromJson guards null and malformed recorded_at',
+        () {
+      final fromNull = ReadingReceiptSnapshot.fromJson(const {
+        'org_name': 'อบต. ทดสอบ',
+        'inv_no': 'INV-1',
+        'recorded_at': null,
+      });
+      expect(
+        fromNull.recordedAt,
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      );
+
+      final fromBad = ReadingReceiptSnapshot.fromJson(const {
+        'org_name': 'อบต. ทดสอบ',
+        'inv_no': 'INV-2',
+        'recorded_at': 'not-a-date',
+      });
+      expect(
+        fromBad.recordedAt,
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      );
+    });
   });
 
   group('ReadingScreen Widget', () {
@@ -697,6 +793,237 @@ void main() {
       expect(find.byType(ReadingScreen), findsOneWidget);
 
       await _unmountAndDrain(tester);
+    });
+
+    testWidgets(
+        'ReadingSavedSheet blocks raw Back via PopScope(canPop: false) and invokes safe exit handler',
+        (tester) async {
+      await _seedReadingTestData(db);
+      var exitedToList = false;
+      final repo = ReadingRepository(db);
+      final ctx = await repo.loadContext(101);
+      final savedResult = await repo.saveReading(
+        context: ctx,
+        currentMeter: 135.0,
+        breakdown: const billing.WaterBillBreakdown(
+          unitsUsed: 15.0,
+          waterCharge: 80.0,
+          reserveFee: 15.0,
+          vatAmount: 6.65,
+          totalPayable: 101.65,
+        ),
+        enqueuePrint: true,
+      );
+
+      final saved = ReadingSaved(
+        clientReadingId: savedResult.clientReadingId,
+        invNo: savedResult.invNo,
+        context: ctx,
+        currentMeter: 135.0,
+        breakdown: const billing.WaterBillBreakdown(
+          unitsUsed: 15.0,
+          waterCharge: 80.0,
+          reserveFee: 15.0,
+          vatAmount: 6.65,
+          totalPayable: 101.65,
+        ),
+        receiptSnapshot: savedResult.receiptSnapshot,
+        printJobId: savedResult.printJobId,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: ReadingSavedSheet(
+              saved: saved,
+              onViewList: () => exitedToList = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final popScope = tester.widget<PopScope<Object?>>(
+        find.byWidgetPredicate((w) => w is PopScope),
+      );
+      expect(popScope.canPop, isFalse);
+      popScope.onPopInvokedWithResult?.call(false, null);
+      expect(exitedToList, isTrue);
+
+      await _unmountAndDrain(tester);
+    });
+  });
+
+  group('Save & Print end-to-end PrintQueueService wiring', () {
+    test(
+        'save(enqueuePrint: true) and reprint() enqueue PrintQueueService with full ReceiptSnapshot, update print_jobs to printed, and increment printedCount',
+        () async {
+      await _seedReadingTestData(db);
+      final logoBytes = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
+      await db.setSyncState(ReceiptSyncStateKeys.orgDeptName, 'กองการประปา');
+      await db.setSyncState(
+        ReceiptSyncStateKeys.orgLogoBase64,
+        base64Encode(logoBytes),
+      );
+      await db.setSyncState(
+        ReceiptSyncStateKeys.qrPaymentMode,
+        'promptpay_tag29',
+      );
+      await db.setSyncState(
+        ReceiptSyncStateKeys.qrPromptpayId,
+        '0812345678',
+      );
+
+      final transport = tp.FakePrinterTransport();
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          printerTransportProvider.overrideWithValue(transport),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await transport.dispose();
+      });
+
+      final readingSub = container.listen(
+        readingFormControllerProvider(101),
+        (_, _) {},
+      );
+      final printerSub = container.listen(
+        printerSettingsControllerProvider,
+        (_, _) {},
+      );
+      addTearDown(readingSub.close);
+      addTearDown(printerSub.close);
+
+      final readingController = container.read(
+        readingFormControllerProvider(101).notifier,
+      );
+      final printerController = container.read(
+        printerSettingsControllerProvider.notifier,
+      );
+      await readingController.load();
+      readingController.setInputText('135');
+
+      final saved = await readingController.save(
+        enqueuePrint: true,
+        recordedBy: 'จนท. ก้อง',
+      );
+      expect(saved, isNotNull);
+      expect(saved!.printJobId, isNotNull);
+
+      await printerController.queue.waitUntilIdle();
+      await printerController.waitForPersistence();
+
+      // Verify PrintQueueService processed the job with full ReceiptSnapshot fields
+      expect(printerController.queue.jobs, hasLength(1));
+      final firstJob = printerController.queue.jobs.single;
+      expect(firstJob.id, saved.printJobId);
+      expect(firstJob.status, tp.PrintJobStatus.done);
+      expect(firstJob.receipt.orgDeptName, 'กองการประปา');
+      expect(firstJob.receipt.orgAddress, '99 หมู่ 1');
+      expect(firstJob.receipt.orgPhone, '02-000-0000');
+      expect(firstJob.receipt.orgLogoBytes, equals(logoBytes));
+      expect(firstJob.receipt.customerCode, 'TW-00101');
+      expect(firstJob.receipt.dueDate, DateTime(2026, 5, 31));
+      expect(firstJob.receipt.qrPayload, isNotNull);
+      expect(firstJob.receipt.qrPayload, contains('A000000677010111'));
+      expect(firstJob.receipt.isCopy, isFalse);
+      expect(transport.writtenPayloads, hasLength(1));
+
+      // Verify Drift print_jobs updated to 'printed' and readings.printedCount == 1
+      final dbJob1 = await (db.select(db.printJobs)
+            ..where((p) => p.id.equals(saved.printJobId!)))
+          .getSingle();
+      expect(dbJob1.status, 'printed');
+      expect(dbJob1.attempts, 1);
+
+      final dbReading1 = await (db.select(db.readings)
+            ..where((r) => r.clientReadingId.equals(saved.clientReadingId)))
+          .getSingle();
+      expect(dbReading1.printedCount, 1);
+      expect(dbReading1.lastPrintedAt, isNotNull);
+
+      // Now trigger reprint() -> isCopy: true, printedCount increments to 2
+      final reprintJobId = await readingController.reprint();
+      expect(reprintJobId, isNotNull);
+      await printerController.queue.waitUntilIdle();
+      await printerController.waitForPersistence();
+
+      expect(printerController.queue.jobs, hasLength(2));
+      final secondJob = printerController.queue.jobs.last;
+      expect(secondJob.id, reprintJobId);
+      expect(secondJob.status, tp.PrintJobStatus.done);
+      expect(secondJob.receipt.isCopy, isTrue);
+      expect(secondJob.receipt.qrPayload, firstJob.receipt.qrPayload);
+      expect(transport.writtenPayloads, hasLength(2));
+
+      final dbJob2 = await (db.select(db.printJobs)
+            ..where((p) => p.id.equals(reprintJobId!)))
+          .getSingle();
+      expect(dbJob2.status, 'printed');
+
+      final dbReading2 = await (db.select(db.readings)
+            ..where((r) => r.clientReadingId.equals(saved.clientReadingId)))
+          .getSingle();
+      expect(dbReading2.printedCount, 2);
+    });
+
+    test(
+        'marks print_jobs row failed and leaves printedCount at 0 when PrintQueueService fails',
+        () async {
+      await _seedReadingTestData(db);
+
+      final failingTransport = tp.FakePrinterTransport(failNextWrites: 5);
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          printerTransportProvider.overrideWithValue(failingTransport),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await failingTransport.dispose();
+      });
+
+      final readingSub = container.listen(
+        readingFormControllerProvider(101),
+        (_, _) {},
+      );
+      final printerSub = container.listen(
+        printerSettingsControllerProvider,
+        (_, _) {},
+      );
+      addTearDown(readingSub.close);
+      addTearDown(printerSub.close);
+
+      final readingController = container.read(
+        readingFormControllerProvider(101).notifier,
+      );
+      final printerController = container.read(
+        printerSettingsControllerProvider.notifier,
+      );
+      await readingController.load();
+      readingController.setInputText('135');
+
+      final saved = await readingController.save(enqueuePrint: true);
+      expect(saved, isNotNull);
+
+      await printerController.queue.waitUntilIdle();
+      await printerController.waitForPersistence();
+
+      final dbJob = await (db.select(db.printJobs)
+            ..where((p) => p.id.equals(saved!.printJobId!)))
+          .getSingle();
+      expect(dbJob.status, 'failed');
+      expect(dbJob.lastError, isNotNull);
+
+      final dbReading = await (db.select(db.readings)
+            ..where((r) => r.clientReadingId.equals(saved!.clientReadingId)))
+          .getSingle();
+      expect(dbReading.printedCount, 0);
     });
   });
 }

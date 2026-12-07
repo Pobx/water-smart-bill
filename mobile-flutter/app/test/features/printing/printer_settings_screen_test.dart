@@ -262,5 +262,30 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       },
     );
+
+    test(
+      'selectDevice failure does not overwrite activeProfile in state',
+      () async {
+        final failingTransport = FakePrinterTransport(failNextConnects: 1);
+        final container = ProviderContainer(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            printerTransportProvider.overrideWithValue(failingTransport),
+            printerDeviceScannerProvider.overrideWithValue(scanner),
+          ],
+        );
+        addTearDown(() async {
+          container.dispose();
+          await failingTransport.dispose();
+        });
+
+        final ctrl = container.read(printerSettingsControllerProvider.notifier);
+        await ctrl.selectDevice(sampleDevices[0]);
+
+        final currentState = container.read(printerSettingsControllerProvider);
+        expect(currentState.activeProfile, isNull);
+        expect(currentState.errorMessage, contains('เชื่อมต่อ XP-P300 ไม่สำเร็จ'));
+      },
+    );
   });
 }

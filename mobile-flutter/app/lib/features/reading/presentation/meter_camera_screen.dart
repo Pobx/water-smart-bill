@@ -88,7 +88,8 @@ class MeterCameraScreen extends ConsumerStatefulWidget {
   ConsumerState<MeterCameraScreen> createState() => _MeterCameraScreenState();
 }
 
-class _MeterCameraScreenState extends ConsumerState<MeterCameraScreen> {
+class _MeterCameraScreenState extends ConsumerState<MeterCameraScreen>
+    with WidgetsBindingObserver {
   CameraController? _cameraController;
   bool _isInitializing = true;
   bool _isCapturing = false;
@@ -98,10 +99,32 @@ class _MeterCameraScreenState extends ConsumerState<MeterCameraScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_initCamera());
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) {
+      final controller = _cameraController;
+      _cameraController = null;
+      _flashEnabled = false;
+      if (controller != null) {
+        unawaited(controller.dispose());
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      if (_cameraController == null && !_isInitializing && mounted) {
+        setState(() {
+          _isInitializing = true;
+          _unavailableReason = null;
+        });
+        unawaited(_initCamera());
+      }
+    }
+  }
+
   Future<void> _initCamera() async {
+    CameraController? controller;
     try {
       final loader = widget.cameraLoader ?? availableCameras;
       final cameras = await loader();
@@ -120,7 +143,7 @@ class _MeterCameraScreenState extends ConsumerState<MeterCameraScreen> {
         orElse: () => cameras.first,
       );
 
-      final controller = CameraController(
+      controller = CameraController(
         backCamera,
         ResolutionPreset.high,
         enableAudio: false,
@@ -133,11 +156,22 @@ class _MeterCameraScreenState extends ConsumerState<MeterCameraScreen> {
         return;
       }
 
+      final previous = _cameraController;
       setState(() {
         _cameraController = controller;
         _isInitializing = false;
       });
+      if (previous != null && !identical(previous, controller)) {
+        unawaited(previous.dispose());
+      }
     } catch (_) {
+      if (controller != null) {
+        try {
+          await controller.dispose();
+        } catch (_) {
+          // Ignore disposal errors from a partially initialized controller.
+        }
+      }
       if (!mounted) return;
       setState(() {
         _isInitializing = false;
@@ -176,9 +210,13 @@ class _MeterCameraScreenState extends ConsumerState<MeterCameraScreen> {
       _isCapturing = true;
     });
 
+    String? rawPhotoPath;
     try {
       final rawPicture = await controller.takePicture();
+      rawPhotoPath = rawPicture.path;
       final tempDir = await getTemporaryDirectory();
+      if (!mounted) return;
+
       final timestamp = DateTime.now().toUtc().millisecondsSinceEpoch;
       final tempDestPath = p.join(
         tempDir.path,
@@ -188,7 +226,7 @@ class _MeterCameraScreenState extends ConsumerState<MeterCameraScreen> {
       final MeterOcrService service =
           widget.ocrService ?? ref.read(meterOcrServiceProvider);
       final ocrResult = await runEphemeralOcrAndDelete(
-        rawPhotoPath: rawPicture.path,
+        rawPhotoPath: rawPhotoPath,
         tempProcessedPath: tempDestPath,
         lastMeter: widget.lastMeter,
         ocrService: service,
@@ -208,12 +246,18 @@ class _MeterCameraScreenState extends ConsumerState<MeterCameraScreen> {
           content: Text('ถ่ายรูปไม่สำเร็จ: $e'),
         ),
       );
+    } finally {
+      if (rawPhotoPath != null) {
+        await _safeDeleteFile(rawPhotoPath);
+      }
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     final controller = _cameraController;
+    _cameraController = null;
     if (controller != null) {
       unawaited(controller.dispose());
     }

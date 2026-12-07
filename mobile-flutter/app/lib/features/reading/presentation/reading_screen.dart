@@ -56,6 +56,11 @@ class _ReadingScreenState extends ConsumerState<ReadingScreen> {
             Navigator.of(context).pop();
           }
         },
+        onReprint: () {
+          ref
+              .read(readingFormControllerProvider(widget.meterId).notifier)
+              .reprint();
+        },
       ),
     ).whenComplete(() {
       _sheetOpen = false;

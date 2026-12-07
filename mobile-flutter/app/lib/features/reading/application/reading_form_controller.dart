@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:app/features/printing/application/printer_settings_controller.dart';
 import 'package:app/features/reading/data/reading_repository.dart';
 import 'package:app/features/reading/domain/ocr_parser.dart';
 import 'package:app/features/reading/domain/reading_form_state.dart';
@@ -208,6 +209,21 @@ class ReadingFormController extends Notifier<ReadingFormState> {
         printJobId: savedResult.printJobId,
       );
       state = savedState;
+
+      if (enqueuePrint && savedResult.printJobId != null) {
+        final printerController =
+            ref.read(printerSettingsControllerProvider.notifier);
+        unawaited(
+          printerController.enqueueReceiptPrint(
+            dbPrintJobId: savedResult.printJobId!,
+            readingId: savedResult.clientReadingId,
+            snapshot: savedResult.receiptSnapshot.toThermalSnapshot(
+              readingId: savedResult.clientReadingId,
+            ),
+          ),
+        );
+      }
+
       return savedState;
     } catch (e) {
       if (_disposed) return null;
@@ -217,6 +233,32 @@ class ReadingFormController extends Notifier<ReadingFormState> {
       );
       return null;
     }
+  }
+
+  /// Enqueues a duplicate (`isCopy: true`) thermal print job for the currently
+  /// saved reading, persisting a new `print_jobs` row and forwarding to
+  /// [PrintQueueService].
+  Future<String?> reprint() async {
+    final current = state;
+    if (current is! ReadingSaved) return null;
+
+    final printJobId = await _repository.createReprintJob(
+      readingId: current.clientReadingId,
+      snapshot: current.receiptSnapshot,
+    );
+    if (_disposed) return null;
+
+    final printerController =
+        ref.read(printerSettingsControllerProvider.notifier);
+    await printerController.enqueueReceiptPrint(
+      dbPrintJobId: printJobId,
+      readingId: current.clientReadingId,
+      snapshot: current.receiptSnapshot.toThermalSnapshot(
+        readingId: current.clientReadingId,
+      ),
+      isCopy: true,
+    );
+    return printJobId;
   }
 
   /// Restores editing state after a save error so the user can retry.
