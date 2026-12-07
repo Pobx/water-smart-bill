@@ -70,3 +70,69 @@ func TestOrgCache_InvalidateAndExpiration(t *testing.T) {
 		t.Fatalf("expected reload after TTL expiration -> 3, got %d", v4)
 	}
 }
+
+func TestOrgCache_SingleflightDetachesCallerCancel(t *testing.T) {
+	c := NewOrgCache(64)
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	loader := func(ctx context.Context) (string, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-release:
+			return "loaded-ok", nil
+		}
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		_, _ = GetOrLoad(c, ctx1, "org:1:shared", time.Minute, loader)
+	}()
+
+	<-started
+
+	var res2 string
+	var err2 error
+	go func() {
+		defer wg.Done()
+		res2, err2 = GetOrLoad(c, context.Background(), "org:1:shared", time.Minute, loader)
+	}()
+
+	// Give caller 2 time to join the singleflight group, then cancel caller 1
+	time.Sleep(25 * time.Millisecond)
+	cancel1()
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if err2 != nil || res2 != "loaded-ok" {
+		t.Fatalf("expected coalesced caller 2 to succeed despite caller 1 cancelling, got res=%q err=%v", res2, err2)
+	}
+}
+
+func TestOrgCache_TypeMismatchReturnsError(t *testing.T) {
+	c := NewOrgCache(64)
+	_, err := GetOrLoad(c, context.Background(), "org:1:typed", time.Minute, func(ctx context.Context) (string, error) {
+		return "hello", nil
+	})
+	if err != nil {
+		t.Fatalf("unexpected load error: %v", err)
+	}
+
+	// Requesting the same key as int must return an explicit error instead of (0, nil)
+	_, err = GetOrLoad(c, context.Background(), "org:1:typed", time.Minute, func(ctx context.Context) (int, error) {
+		return 42, nil
+	})
+	if err == nil {
+		t.Fatalf("expected type mismatch error when reading string cache entry as int")
+	}
+}

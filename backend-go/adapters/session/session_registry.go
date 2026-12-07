@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/pobx/water-smart-bill/backend-go/application/ports"
 	"github.com/redis/go-redis/v9"
 )
+
+const maxMemEntries = 10000
 
 // Options configures Redis connectivity for the single-device session registry.
 type Options struct {
@@ -66,6 +69,13 @@ func (s *Store) Close() error {
 	return nil
 }
 
+func (s *Store) Ping(ctx context.Context) error {
+	if s.client != nil {
+		return s.client.Ping(ctx).Err()
+	}
+	return nil
+}
+
 func (s *Store) RegisterSession(ctx context.Context, userSub, deviceID, jti string, ttl time.Duration) (*ports.ActiveSession, error) {
 	sub := strings.TrimSpace(userSub)
 	dev := strings.TrimSpace(deviceID)
@@ -76,8 +86,6 @@ func (s *Store) RegisterSession(ctx context.Context, userSub, deviceID, jti stri
 		ttl = 30 * 24 * time.Hour
 	}
 
-	previous := s.getActive(ctx, sub)
-
 	next := ports.ActiveSession{
 		UserSub:   sub,
 		DeviceID:  dev,
@@ -85,38 +93,87 @@ func (s *Store) RegisterSession(ctx context.Context, userSub, deviceID, jti stri
 		UpdatedAt: time.Now().UTC(),
 	}
 
-	s.mu.Lock()
-	s.mem[sub] = memEntry{
-		session:   next,
-		expiresAt: time.Now().Add(ttl),
-	}
-	s.mu.Unlock()
-
 	if s.client != nil {
-		if raw, err := json.Marshal(next); err == nil {
-			key := redisKey(sub)
-			seconds := int(ttl.Seconds())
-			if seconds <= 0 {
-				seconds = 3600
+		raw, err := json.Marshal(next)
+		if err != nil {
+			return nil, err
+		}
+		seconds := int(ttl.Seconds())
+		if seconds <= 0 {
+			seconds = 3600
+		}
+		prevRaw, err := s.client.SetArgs(ctx, redisKey(sub), string(raw), redis.SetArgs{
+			Get: true,
+			TTL: time.Duration(seconds) * time.Second,
+		}).Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return nil, err
+		}
+		if prevRaw != "" {
+			var prev ports.ActiveSession
+			if unmarshalErr := json.Unmarshal([]byte(prevRaw), &prev); unmarshalErr == nil && prev.DeviceID != "" {
+				return &prev, nil
 			}
-			_ = s.client.SetEx(ctx, key, string(raw), time.Duration(seconds)*time.Second).Err()
+		}
+		return nil, nil
+	}
+
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var previous *ports.ActiveSession
+	if entry, exists := s.mem[sub]; exists && !now.After(entry.expiresAt) {
+		copyVal := entry.session
+		previous = &copyVal
+	}
+
+	if len(s.mem) >= maxMemEntries {
+		for k, v := range s.mem {
+			if now.After(v.expiresAt) {
+				delete(s.mem, k)
+			}
+		}
+		if len(s.mem) >= maxMemEntries {
+			evictTarget := maxMemEntries / 10
+			if evictTarget < 1 {
+				evictTarget = 1
+			}
+			for k := range s.mem {
+				delete(s.mem, k)
+				evictTarget--
+				if evictTarget <= 0 {
+					break
+				}
+			}
 		}
 	}
 
+	s.mem[sub] = memEntry{
+		session:   next,
+		expiresAt: now.Add(ttl),
+	}
 	return previous, nil
 }
 
 func (s *Store) VerifySession(ctx context.Context, userSub, deviceID string) (bool, error) {
 	sub := strings.TrimSpace(userSub)
 	dev := strings.TrimSpace(deviceID)
-	if sub == "" || dev == "" {
+	if sub == "" {
 		return true, nil
 	}
 
-	active := s.getActive(ctx, sub)
+	active, err := s.getActive(ctx, sub)
+	if err != nil {
+		return false, err
+	}
 	if active == nil {
 		// No device has registered yet -> allow (e.g. web client or pre-register).
 		return true, nil
+	}
+	if dev == "" {
+		// Active device session exists, but caller omitted X-Device-Id -> reject.
+		return false, nil
 	}
 	return active.DeviceID == dev, nil
 }
@@ -128,45 +185,63 @@ func (s *Store) ClearSession(ctx context.Context, userSub, deviceID string) erro
 		return nil
 	}
 
-	active := s.getActive(ctx, sub)
-	if active != nil && dev != "" && active.DeviceID != dev {
-		return nil
+	if s.client != nil {
+		active, err := s.getActive(ctx, sub)
+		if err != nil {
+			return err
+		}
+		if active != nil && dev != "" && active.DeviceID != dev {
+			return nil
+		}
+		return s.client.Del(ctx, redisKey(sub)).Err()
 	}
 
 	s.mu.Lock()
-	delete(s.mem, sub)
-	s.mu.Unlock()
-
-	if s.client != nil {
-		_ = s.client.Del(ctx, redisKey(sub)).Err()
+	defer s.mu.Unlock()
+	if entry, exists := s.mem[sub]; exists && !time.Now().After(entry.expiresAt) {
+		if dev != "" && entry.session.DeviceID != dev {
+			return nil
+		}
 	}
+	delete(s.mem, sub)
 	return nil
 }
 
-func (s *Store) getActive(ctx context.Context, sub string) *ports.ActiveSession {
+func (s *Store) getActive(ctx context.Context, sub string) (*ports.ActiveSession, error) {
 	if s.client != nil {
-		if val, err := s.client.Get(ctx, redisKey(sub)).Result(); err == nil && val != "" {
-			var parsed ports.ActiveSession
-			if err := json.Unmarshal([]byte(val), &parsed); err == nil && parsed.DeviceID != "" {
-				return &parsed
-			}
+		val, err := s.client.Get(ctx, redisKey(sub)).Result()
+		if errors.Is(err, redis.Nil) {
+			return nil, nil
 		}
+		if err != nil {
+			return nil, err
+		}
+		if val == "" {
+			return nil, nil
+		}
+		var parsed ports.ActiveSession
+		if err := json.Unmarshal([]byte(val), &parsed); err != nil || parsed.DeviceID == "" {
+			return nil, nil
+		}
+		return &parsed, nil
 	}
 
 	s.mu.RLock()
 	entry, exists := s.mem[sub]
 	s.mu.RUnlock()
 	if !exists {
-		return nil
+		return nil, nil
 	}
 	if time.Now().After(entry.expiresAt) {
 		s.mu.Lock()
-		delete(s.mem, sub)
+		if cur, still := s.mem[sub]; still && time.Now().After(cur.expiresAt) {
+			delete(s.mem, sub)
+		}
 		s.mu.Unlock()
-		return nil
+		return nil, nil
 	}
 	copyVal := entry.session
-	return &copyVal
+	return &copyVal, nil
 }
 
 func redisKey(sub string) string {

@@ -60,6 +60,8 @@ func TestRedisProtocolBlacklistStore(t *testing.T) {
 					upper := strings.ToUpper(req)
 					mu.Lock()
 					switch {
+					case strings.Contains(upper, "HELLO"):
+						_, _ = c.Write([]byte("-ERR unknown command 'HELLO'\r\n"))
 					case strings.Contains(upper, "AUTH") && strings.Contains(req, "backend") && strings.Contains(req, "s3cr3t"):
 						authSeen = true
 						_, _ = c.Write([]byte("+OK\r\n"))
@@ -108,5 +110,26 @@ func TestRedisProtocolBlacklistStore(t *testing.T) {
 	mu.Unlock()
 	if !sawAuth {
 		t.Fatalf("expected go-redis client to authenticate with ACL user/password")
+	}
+}
+
+func TestBlacklist_IsRevokedFailsClosedOnRedisError(t *testing.T) {
+	// Point to a closed port so Redis returns a connection error
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	store := blacklist.NewStore(closedAddr)
+	defer store.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	_, err = store.IsRevoked(ctx, "jti-unreachable")
+	if err == nil {
+		t.Fatalf("expected IsRevoked to return non-nil error when Redis is unreachable (fail closed)")
 	}
 }

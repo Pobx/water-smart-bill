@@ -134,6 +134,51 @@ func TestAuthBFFLoginAndSingleDeviceRevocation(t *testing.T) {
 	if recRef.Code != http.StatusUnauthorized || !strings.Contains(recRef.Body.String(), "SESSION_REVOKED_OTHER_DEVICE") {
 		t.Fatalf("expected 401 SESSION_REVOKED_OTHER_DEVICE on refresh for revoked device-1, got %d: %s", recRef.Code, recRef.Body.String())
 	}
+
+	// 5. Revoked device omitting X-Device-Id on refresh MUST ALSO be rejected with 401 SESSION_REVOKED_OTHER_DEVICE
+	reqRefNoDev := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewReader(refBody))
+	reqRefNoDev.Header.Set("Content-Type", "application/json")
+	recRefNoDev := httptest.NewRecorder()
+	srv.ServeHTTP(recRefNoDev, reqRefNoDev)
+	if recRefNoDev.Code != http.StatusUnauthorized || !strings.Contains(recRefNoDev.Body.String(), "SESSION_REVOKED_OTHER_DEVICE") {
+		t.Fatalf("expected 401 SESSION_REVOKED_OTHER_DEVICE when omitting X-Device-Id on refresh, got %d: %s", recRefNoDev.Code, recRefNoDev.Body.String())
+	}
+}
+
+func TestAuthBFF_Keycloak5xxReturns502Not401(t *testing.T) {
+	mockKC := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"server_error"}`))
+	}))
+	defer mockKC.Close()
+
+	srv := rest.NewServer(rest.ServerConfig{
+		AppEnv:           "demo",
+		Verifier:         &stubVerifier{},
+		Blacklist:        blacklist.NewStore(""),
+		WaterService:     services.NewWaterBillService(memory.NewStore()),
+		KeycloakTokenURL: mockKC.URL,
+		KeycloakClientID: "water-web",
+		DisableRateLimit: true,
+	})
+
+	loginBody, _ := json.Marshal(map[string]string{"username": "somchai", "password": "secret"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 Bad Gateway on Keycloak 5xx login, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	refBody, _ := json.Marshal(map[string]string{"refresh_token": "tok-1"})
+	reqRef := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewReader(refBody))
+	reqRef.Header.Set("Content-Type", "application/json")
+	recRef := httptest.NewRecorder()
+	srv.ServeHTTP(recRef, reqRef)
+	if recRef.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 Bad Gateway on Keycloak 5xx refresh, got %d: %s", recRef.Code, recRef.Body.String())
+	}
 }
 
 func TestKeycloakRealmConfigsAllowAdminOrgIDAttributeAndStaffMeterAccess(t *testing.T) {

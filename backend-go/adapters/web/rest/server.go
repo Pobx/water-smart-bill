@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ type ServerConfig struct {
 	KeycloakClientID string
 	AllowedOrigins   []string
 	DisableRateLimit bool
+	ReadinessCheck   func(context.Context) error
 }
 
 func NewServer(cfg ServerConfig) *echo.Echo {
@@ -52,16 +54,23 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 			allowOrigins = append(allowOrigins, trimmed)
 		}
 	}
-	if len(allowOrigins) == 0 && !isProd {
-		allowOrigins = []string{"*"}
+	corsCfg := middleware.CORSConfig{
+		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
+		AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, "Idempotency-Key", "X-Device-Id", "If-None-Match"},
+	}
+	if len(allowOrigins) > 0 {
+		corsCfg.AllowOrigins = allowOrigins
+	} else if isProd {
+		// In production with no explicit CORS_ALLOWED_ORIGINS, deny all cross-origin requests
+		// rather than letting Echo fall back to DefaultCORSConfig.AllowOrigins ("*").
+		corsCfg.AllowOriginFunc = func(string) (bool, error) { return false, nil }
+	} else {
+		corsCfg.AllowOrigins = []string{"*"}
 	}
 
 	e.Use(middleware.Recover())
-	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-		AllowOrigins: allowOrigins,
-		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions},
-		AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, "Idempotency-Key", "X-Device-Id", "If-None-Match"},
-	}))
+	e.Use(middleware.BodyLimit("12M"))
+	e.Use(middleware.CORSWithConfig(corsCfg))
 
 	uploadDir := strings.TrimSpace(cfg.UploadDir)
 	if uploadDir == "" {
@@ -70,7 +79,13 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	_ = os.MkdirAll(filepath.Join(uploadDir, "avatars"), 0o755)
 	_ = os.MkdirAll(filepath.Join(uploadDir, "meters"), 0o755)
 	_ = os.MkdirAll(filepath.Join(uploadDir, "incidents"), 0o755)
-	e.Static("/uploads", uploadDir)
+	uploads := e.Group("/uploads", func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			c.Response().Header().Set("X-Content-Type-Options", "nosniff")
+			return next(c)
+		}
+	})
+	uploads.Static("/", uploadDir)
 
 	appVersion := strings.TrimSpace(cfg.AppVersion)
 	if appVersion == "" {
@@ -100,6 +115,13 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 		})
 	})
 	e.GET("/readyz", func(c echo.Context) error {
+		if cfg.ReadinessCheck != nil {
+			checkCtx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Second)
+			defer cancel()
+			if err := cfg.ReadinessCheck(checkCtx); err != nil {
+				return handler.WriteProblem(c, http.StatusServiceUnavailable, "Service Unavailable", "dependency check failed")
+			}
+		}
 		return c.JSON(http.StatusOK, map[string]string{"status": "ready"})
 	})
 
@@ -134,8 +156,13 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 
 	// Public Endpoints: Default Avatar SVG & LINE LIFF Resident Portal
 	e.GET("/api/v1/avatars/default", restHandler.DefaultAvatar)
-	e.GET("/api/v1/liff/bills", restHandler.GetLiffBills)
-	e.POST("/api/v1/liff/link", restHandler.LinkLiffAccount)
+	liffMiddlewares := []echo.MiddlewareFunc{}
+	if !cfg.DisableRateLimit {
+		liffLimiter := NewRateLimiterStore(rate.Limit(5), 15, 10*time.Minute, 5)
+		liffMiddlewares = append(liffMiddlewares, liffLimiter.Middleware(ClientIPKey))
+	}
+	e.GET("/api/v1/liff/bills", restHandler.GetLiffBills, liffMiddlewares...)
+	e.POST("/api/v1/liff/link", restHandler.LinkLiffAccount, liffMiddlewares...)
 
 	sessionReg := cfg.SessionRegistry
 	if sessionReg == nil {
@@ -172,7 +199,9 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 			var body struct {
 				DeviceID string `json:"device_id"`
 			}
-			_ = c.Bind(&body)
+			if err := c.Bind(&body); err != nil {
+				return handler.WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid JSON body")
+			}
 			deviceID = strings.TrimSpace(body.DeviceID)
 		}
 		if deviceID == "" {
@@ -209,11 +238,14 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	rolesFinanceOrAdmin := []string{application.RoleFinanceStaff, application.RoleAdmin, application.RoleSuperAdmin}
 	rolesStaffAdminOrUser := []string{application.RoleTabwaterStaff, application.RoleAdmin, application.RoleSuperAdmin, application.RoleUser}
 
-	// Heavy endpoints share a bounded concurrency queue (max 5 concurrent, 3s queue wait -> 503 + Retry-After, 6s DB exec)
-	heavyQueue := WithConcurrencyQueue(5, 3*time.Second, 6*time.Second, 5)
-	heavyChain := []echo.MiddlewareFunc{heavyQueue}
+	// Separate bounded concurrency queues for heavy reads vs heavy writes to prevent cross-workload starvation
+	heavyReadQueue := WithConcurrencyQueue(4, 3*time.Second, 6*time.Second, 5)
+	heavyWriteQueue := WithConcurrencyQueue(3, 3*time.Second, 6*time.Second, 5)
+	heavyReadChain := []echo.MiddlewareFunc{heavyReadQueue}
+	heavyWriteChain := []echo.MiddlewareFunc{heavyWriteQueue}
 	if heavyRateLimit != nil {
-		heavyChain = []echo.MiddlewareFunc{heavyRateLimit, heavyQueue}
+		heavyReadChain = []echo.MiddlewareFunc{heavyRateLimit, heavyReadQueue}
+		heavyWriteChain = []echo.MiddlewareFunc{heavyRateLimit, heavyWriteQueue}
 	}
 	stdTimeout := WithRequestTimeout(4 * time.Second)
 
@@ -236,32 +268,32 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	api.GET("/tabwater/meters", restHandler.ListMeters, stdTimeout)
 	api.POST("/tabwater/meters", restHandler.CreateMeter, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.GET("/tabwater/meter-routes", restHandler.GetMeterRoutes, RequireRoles(rolesStaffOrAdmin), stdTimeout)
-	api.GET("/tabwater/offline-bundle", restHandler.GetOfflineBundle, append([]echo.MiddlewareFunc{RequireRoles(rolesStaffOrAdmin)}, heavyChain...)...)
+	api.GET("/tabwater/offline-bundle", restHandler.GetOfflineBundle, append([]echo.MiddlewareFunc{RequireRoles(rolesStaffOrAdmin)}, heavyReadChain...)...)
 	api.POST("/tabwater/ocr/meter-read", restHandler.ParseMeterOCR, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.GET("/tabwater/readings", restHandler.ListReadings, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.POST("/tabwater/readings", restHandler.RecordMeterReading, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.POST("/tabwater/readings/photo", restHandler.UploadMeterReadingPhoto, RequireRoles(rolesStaffOrAdmin), stdTimeout)
-	api.POST("/tabwater/readings/sync", restHandler.SyncOfflineReadings, append([]echo.MiddlewareFunc{RequireRoles(rolesStaffOrAdmin)}, heavyChain...)...)
+	api.POST("/tabwater/readings/sync", restHandler.SyncOfflineReadings, append([]echo.MiddlewareFunc{RequireRoles(rolesStaffOrAdmin)}, heavyWriteChain...)...)
 	api.GET("/tabwater/invoices", restHandler.ListInvoices, stdTimeout)
 	api.POST("/tabwater/invoices/:id/pay", restHandler.PayInvoice, RequireRoles(rolesFinanceOrAdmin), stdTimeout)
-	api.POST("/tabwater/payments/bulk", restHandler.PayInvoicesBulk, RequireRoles(rolesFinanceOrAdmin), heavyQueue)
-	api.GET("/tabwater/reports/collections", restHandler.GetCollectionReport, append([]echo.MiddlewareFunc{RequireRoles(rolesFinanceOrAdmin)}, heavyChain...)...)
-	api.GET("/water-bills/reports/collections", restHandler.GetCollectionReport, append([]echo.MiddlewareFunc{RequireRoles(rolesFinanceOrAdmin)}, heavyChain...)...)
+	api.POST("/tabwater/payments/bulk", restHandler.PayInvoicesBulk, append([]echo.MiddlewareFunc{RequireRoles(rolesFinanceOrAdmin)}, heavyWriteChain...)...)
+	api.GET("/tabwater/reports/collections", restHandler.GetCollectionReport, append([]echo.MiddlewareFunc{RequireRoles(rolesFinanceOrAdmin)}, heavyReadChain...)...)
+	api.GET("/water-bills/reports/collections", restHandler.GetCollectionReport, append([]echo.MiddlewareFunc{RequireRoles(rolesFinanceOrAdmin)}, heavyReadChain...)...)
 
 	// Debt Notices & Meter Disconnection / Restoration
-	api.POST("/debt-notices", restHandler.CreateDebtNotice, RequireRoles(rolesAdminOnly))
-	api.GET("/debt-notices", restHandler.ListDebtNotices, RequireRoles(rolesStaffOrAdmin))
-	api.PATCH("/debt-notices/:id/cut", restHandler.CutMeter, RequireRoles(rolesStaffOrAdmin))
-	api.PATCH("/debt-notices/:id/restore", restHandler.RestoreMeter, RequireRoles(rolesStaffOrAdmin))
-	api.GET("/users/:user_id/debt-notices", restHandler.GetUserDebtNotices, RequireRoles(rolesStaffAdminOrUser))
+	api.POST("/debt-notices", restHandler.CreateDebtNotice, RequireRoles(rolesAdminOnly), stdTimeout)
+	api.GET("/debt-notices", restHandler.ListDebtNotices, RequireRoles(rolesStaffOrAdmin), stdTimeout)
+	api.PATCH("/debt-notices/:id/cut", restHandler.CutMeter, RequireRoles(rolesStaffOrAdmin), stdTimeout)
+	api.PATCH("/debt-notices/:id/restore", restHandler.RestoreMeter, RequireRoles(rolesStaffOrAdmin), stdTimeout)
+	api.GET("/users/:user_id/debt-notices", restHandler.GetUserDebtNotices, RequireRoles(rolesStaffAdminOrUser), stdTimeout)
 
 	// Incident Reporting (GPS + Photo + Assign/Resolve Workflow)
-	api.POST("/incidents", restHandler.CreateIncident, RequireRoles(rolesStaffAdminOrUser))
-	api.GET("/incidents", restHandler.ListIncidents, RequireRoles(rolesStaffOrAdmin))
-	api.GET("/incidents/my", restHandler.GetMyIncidents, RequireRoles(rolesStaffAdminOrUser))
-	api.GET("/incidents/:id", restHandler.GetIncidentByID, RequireRoles(rolesStaffAdminOrUser))
-	api.PATCH("/incidents/:id/assign", restHandler.AssignIncident, RequireRoles(rolesStaffOrAdmin))
-	api.PATCH("/incidents/:id/resolve", restHandler.ResolveIncident, RequireRoles(rolesStaffOrAdmin))
+	api.POST("/incidents", restHandler.CreateIncident, RequireRoles(rolesStaffAdminOrUser), stdTimeout)
+	api.GET("/incidents", restHandler.ListIncidents, RequireRoles(rolesStaffOrAdmin), stdTimeout)
+	api.GET("/incidents/my", restHandler.GetMyIncidents, RequireRoles(rolesStaffAdminOrUser), stdTimeout)
+	api.GET("/incidents/:id", restHandler.GetIncidentByID, RequireRoles(rolesStaffAdminOrUser), stdTimeout)
+	api.PATCH("/incidents/:id/assign", restHandler.AssignIncident, RequireRoles(rolesStaffOrAdmin), stdTimeout)
+	api.PATCH("/incidents/:id/resolve", restHandler.ResolveIncident, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 
 	return e
 }
@@ -303,7 +335,7 @@ func authMiddleware(cfg ServerConfig) echo.MiddlewareFunc {
 			} else if cfg.Verifier != nil {
 				claims, err = cfg.Verifier.VerifyAccessToken(c.Request().Context(), rawToken)
 				if err != nil {
-					return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", err.Error())
+					return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "invalid or expired token")
 				}
 			} else {
 				return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "token verifier not configured")
@@ -312,9 +344,12 @@ func authMiddleware(cfg ServerConfig) echo.MiddlewareFunc {
 			deviceID := strings.TrimSpace(c.Request().Header.Get("X-Device-Id"))
 			isRegisterPath := c.Path() == "/api/v1/auth/sessions/register"
 
-			if cfg.SessionRegistry != nil && !isRegisterPath && deviceID != "" && claims.Subject != "" {
+			if cfg.SessionRegistry != nil && !isRegisterPath && claims.Subject != "" {
 				active, verifyErr := cfg.SessionRegistry.VerifySession(c.Request().Context(), claims.Subject, deviceID)
-				if verifyErr == nil && !active {
+				if verifyErr != nil {
+					return handler.WriteProblem(c, http.StatusServiceUnavailable, "Service Unavailable", "unable to verify session state")
+				}
+				if !active {
 					return c.JSON(http.StatusUnauthorized, map[string]string{
 						"code":    "SESSION_REVOKED_OTHER_DEVICE",
 						"message": "บัญชีนี้ถูกเข้าสู่ระบบจากอุปกรณ์อื่น",

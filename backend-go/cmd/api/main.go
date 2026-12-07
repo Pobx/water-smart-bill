@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pobx/water-smart-bill/backend-go/adapters/blacklist"
@@ -23,11 +27,54 @@ var (
 	appBuildTime = ""
 )
 
+type pinger interface {
+	Ping(context.Context) error
+}
+
 func getenv(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
 	}
 	return fallback
+}
+
+func isProductionEnv(appEnv string) bool {
+	env := strings.TrimSpace(appEnv)
+	return strings.EqualFold(env, "production") || strings.EqualFold(env, "prod")
+}
+
+func openRepository(
+	ctx context.Context,
+	dbURL string,
+	migrationsDir string,
+	pgFactory func(context.Context, string, string) (ports.WaterBillRepositoryInterface, func(), error),
+) (ports.WaterBillRepositoryInterface, func(), error) {
+	if strings.TrimSpace(dbURL) != "" {
+		repo, cleanup, err := pgFactory(ctx, dbURL, migrationsDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		log.Printf("INFO: Connected to PostgreSQL and applied migrations")
+		return repo, cleanup, nil
+	}
+	log.Printf("INFO: No DATABASE_URL provided, using seeded in-memory store for demo")
+	return memory.NewStore(), nil, nil
+}
+
+func buildReadinessCheck(repo any, redisPinger pinger) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if p, ok := repo.(pinger); ok && p != nil {
+			if err := p.Ping(ctx); err != nil {
+				return err
+			}
+		}
+		if redisPinger != nil {
+			if err := redisPinger.Ping(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 func main() {
@@ -47,20 +94,18 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	var repo ports.WaterBillRepositoryInterface
-	if strings.TrimSpace(dbURL) != "" {
-		pgStore, err := sqldb.NewStore(ctx, dbURL, migrationsDir)
+	repo, cleanupRepo, err := openRepository(ctx, dbURL, migrationsDir, func(ctx context.Context, url, migDir string) (ports.WaterBillRepositoryInterface, func(), error) {
+		pgStore, err := sqldb.NewStore(ctx, url, migDir)
 		if err != nil {
-			log.Printf("WARN: PostgreSQL connection failed (%v), falling back to seeded memory store", err)
-			repo = memory.NewStore()
-		} else {
-			defer pgStore.Close()
-			repo = pgStore
-			log.Printf("INFO: Connected to PostgreSQL and applied migrations")
+			return nil, nil, err
 		}
-	} else {
-		log.Printf("INFO: No DATABASE_URL provided, using seeded in-memory store for demo")
-		repo = memory.NewStore()
+		return pgStore, pgStore.Close, nil
+	})
+	if err != nil {
+		log.Fatalf("FATAL: PostgreSQL connection failed: %v", err)
+	}
+	if cleanupRepo != nil {
+		defer cleanupRepo()
 	}
 
 	verifier := keycloak.NewVerifier(keycloak.Config{
@@ -93,6 +138,11 @@ func main() {
 		}
 	}
 
+	var redisPinger pinger
+	if redisAddr != "" {
+		redisPinger = bl
+	}
+
 	srv := rest.NewServer(rest.ServerConfig{
 		AppEnv:           appEnv,
 		AppVersion:       appVersion,
@@ -104,10 +154,11 @@ func main() {
 		WaterService:     svc,
 		UploadDir:        uploadDir,
 		OpenAPISpec:      specBytes,
-		AllowDemoTokens:  !strings.EqualFold(appEnv, "production"),
+		AllowDemoTokens:  !isProductionEnv(appEnv),
 		KeycloakTokenURL: getenv("KEYCLOAK_TOKEN_URL", "http://keycloak:8080/realms/water-smart-bill/protocol/openid-connect/token"),
 		KeycloakClientID: getenv("KEYCLOAK_CLIENT_ID", "water-web"),
 		AllowedOrigins:   allowedOrigins,
+		ReadinessCheck:   buildReadinessCheck(repo, redisPinger),
 	})
 
 	srv.Server.ReadHeaderTimeout = 5 * time.Second
@@ -115,8 +166,27 @@ func main() {
 	srv.Server.WriteTimeout = 10 * time.Second
 	srv.Server.IdleTimeout = 60 * time.Second
 
-	log.Printf("Starting Water Smart Bill API on %s (env=%s)", httpAddr, appEnv)
-	if err := srv.Start(httpAddr); err != nil {
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("Starting Water Smart Bill API on %s (env=%s)", httpAddr, appEnv)
+		if err := srv.Start(httpAddr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case err := <-errCh:
 		log.Fatalf("server error: %v", err)
+	case <-sigCtx.Done():
+		log.Printf("INFO: Shutdown signal received, draining HTTP connections...")
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer shutdownCancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("WARN: HTTP server graceful shutdown error: %v", err)
+		}
+		log.Printf("INFO: Server stopped cleanly")
 	}
 }

@@ -2,6 +2,9 @@ package session_test
 
 import (
 	"context"
+	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,5 +52,129 @@ func TestSessionRegistrySingleDeviceEnforcement(t *testing.T) {
 	okBStill, _ := store.VerifySession(ctx, "user-1", "device-B")
 	if !okBStill {
 		t.Fatalf("clearing revoked device-A must not remove active device-B")
+	}
+}
+
+func TestSessionRegistry_RejectsEmptyDeviceIDWhenSessionActive(t *testing.T) {
+	store := session.NewStore("")
+	ctx := context.Background()
+
+	// No session yet -> empty device ID allowed (web-only user)
+	ok, err := store.VerifySession(ctx, "user-web", "")
+	if err != nil || !ok {
+		t.Fatalf("expected web user without active session to be allowed, got ok=%v err=%v", ok, err)
+	}
+
+	// Register a mobile device session
+	_, err = store.RegisterSession(ctx, "user-mobile", "device-1", "jti-1", time.Hour)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	// Omitting device ID when active session exists MUST be rejected
+	ok, err = store.VerifySession(ctx, "user-mobile", "")
+	if err != nil || ok {
+		t.Fatalf("expected empty deviceID to be rejected when active session exists, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestSessionRegistry_ConcurrentRegisterReturnsPreviousAtomically(t *testing.T) {
+	store := session.NewStore("")
+	ctx := context.Background()
+
+	const n = 20
+	var wg sync.WaitGroup
+	wg.Add(n)
+	var mu sync.Mutex
+	prevCount := 0
+
+	for i := 0; i < n; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			dev := "dev-" + string(rune('A'+idx))
+			prev, err := store.RegisterSession(ctx, "user-race", dev, "jti-"+dev, time.Hour)
+			if err != nil {
+				t.Errorf("register error: %v", err)
+				return
+			}
+			if prev != nil {
+				mu.Lock()
+				prevCount++
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// Exactly n-1 concurrent registrations must observe a previous session (only the very first gets nil)
+	if prevCount != n-1 {
+		t.Fatalf("expected exactly %d previous sessions returned across %d concurrent logins, got %d", n-1, n, prevCount)
+	}
+}
+
+func TestSessionRegistry_RedisNilDoesNotFallbackToStaleMemoryAndErrorFailsClosed(t *testing.T) {
+	// Mock Redis that always returns nil ($-1\r\n) on GET and +OK on SET
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 4096)
+				for {
+					n, err := c.Read(buf)
+					if err != nil {
+						return
+					}
+					upper := strings.ToUpper(string(buf[:n]))
+					switch {
+					case strings.Contains(upper, "HELLO"):
+						_, _ = c.Write([]byte("-ERR unknown command 'HELLO'\r\n"))
+					case strings.Contains(upper, "GET") && !strings.Contains(upper, "SET"):
+						_, _ = c.Write([]byte("$-1\r\n"))
+					case strings.Contains(upper, "SET"):
+						_, _ = c.Write([]byte("$-1\r\n"))
+					default:
+						_, _ = c.Write([]byte("+OK\r\n"))
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	ctx := context.Background()
+	store := session.NewStore(ln.Addr().String())
+	defer store.Close()
+
+	// Register session via Redis
+	_, err = store.RegisterSession(ctx, "user-redis", "dev-1", "jti-1", time.Hour)
+	if err != nil {
+		t.Fatalf("register via redis: %v", err)
+	}
+	// Since Redis GET returns redis.Nil (simulating ClearSession on another instance),
+	// VerifySession must NOT fall back to stale in-memory dev-1 and reject dev-2.
+	ok, err := store.VerifySession(ctx, "user-redis", "dev-2")
+	if err != nil || !ok {
+		t.Fatalf("expected redis.Nil to mean no active session (not stale mem fallback), got ok=%v err=%v", ok, err)
+	}
+
+	// Unreachable Redis must return non-nil error (fail closed)
+	closedLn, _ := net.Listen("tcp", "127.0.0.1:0")
+	closedAddr := closedLn.Addr().String()
+	_ = closedLn.Close()
+	brokenStore := session.NewStore(closedAddr)
+	defer brokenStore.Close()
+	cctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if _, err := brokenStore.VerifySession(cctx, "user-x", "dev-x"); err == nil {
+		t.Fatalf("expected VerifySession to return error when Redis is unreachable")
 	}
 }
