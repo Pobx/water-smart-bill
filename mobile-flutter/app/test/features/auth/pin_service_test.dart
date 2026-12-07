@@ -3,8 +3,29 @@ import 'package:app/features/auth/data/pin_storage_service.dart';
 import 'package:app/features/auth/presentation/pin_screen.dart';
 import 'package:app/shared/ui/shared_ui.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _ThrowingPinKeyValueStore implements PinKeyValueStore {
+  int deleteCount = 0;
+
+  @override
+  Future<String?> read(String key) async {
+    throw PlatformException(
+      code: 'read_error',
+      message: 'AEADBadTagException: keystore mismatch',
+    );
+  }
+
+  @override
+  Future<void> write(String key, String value) async {}
+
+  @override
+  Future<void> delete(String key) async {
+    deleteCount++;
+  }
+}
 
 void main() {
   group('PinStorageService', () {
@@ -44,6 +65,71 @@ void main() {
       expect(fifth.lockedOut, isTrue);
       expect(fifth.remainingAttempts, 0);
       expect(await service.hasPin(), isFalse);
+    });
+
+    test('verifyPin clears corrupted storage and returns lockedOut on read error',
+        () async {
+      final throwingStore = _ThrowingPinKeyValueStore();
+      final service = PinStorageService(store: throwingStore);
+
+      final result = await service.verifyPin('123456');
+
+      expect(result.verified, isFalse);
+      expect(result.lockedOut, isTrue);
+      expect(result.remainingAttempts, 0);
+      expect(throwingStore.deleteCount, greaterThanOrEqualTo(1));
+    });
+  });
+
+  group('PinController background grace period', () {
+    test('does not lock when resumed within grace period (< 30s)', () async {
+      final kv = InMemoryPinKeyValueStore();
+      final service = PinStorageService(store: kv);
+      await service.setPin('123456');
+
+      final container = ProviderContainer(
+        overrides: [pinStorageServiceProvider.overrideWithValue(service)],
+      );
+      addTearDown(container.dispose);
+
+      final controller = container.read(pinControllerProvider.notifier);
+      await controller.checkStatus();
+      await controller.unlockWithPin('123456');
+      expect(container.read(pinControllerProvider), PinStatus.unlocked);
+
+      final t0 = DateTime.utc(2026, 12, 7, 10, 0, 0);
+      controller.handleAppPaused(now: t0);
+      final locked = controller.shouldLockOnResume(
+        now: t0.add(const Duration(seconds: 29)),
+      );
+
+      expect(locked, isFalse);
+      expect(container.read(pinControllerProvider), PinStatus.unlocked);
+    });
+
+    test('locks when resumed at or after grace period (>= 30s)', () async {
+      final kv = InMemoryPinKeyValueStore();
+      final service = PinStorageService(store: kv);
+      await service.setPin('123456');
+
+      final container = ProviderContainer(
+        overrides: [pinStorageServiceProvider.overrideWithValue(service)],
+      );
+      addTearDown(container.dispose);
+
+      final controller = container.read(pinControllerProvider.notifier);
+      await controller.checkStatus();
+      await controller.unlockWithPin('123456');
+      expect(container.read(pinControllerProvider), PinStatus.unlocked);
+
+      final t0 = DateTime.utc(2026, 12, 7, 10, 0, 0);
+      controller.handleAppPaused(now: t0);
+      final locked = controller.shouldLockOnResume(
+        now: t0.add(const Duration(seconds: 30)),
+      );
+
+      expect(locked, isTrue);
+      expect(container.read(pinControllerProvider), PinStatus.locked);
     });
   });
 
