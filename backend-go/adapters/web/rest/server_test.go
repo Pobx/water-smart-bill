@@ -2141,10 +2141,11 @@ func TestGetCollectionReport_DateRangeFilter(t *testing.T) {
 	repo := memory.NewStore()
 	svc := services.NewWaterBillService(repo)
 	srv := rest.NewServer(rest.ServerConfig{
-		AppEnv:       "development",
-		Verifier:     stubVerifier{},
-		Blacklist:    blacklist.NewStore(""),
-		WaterService: svc,
+		AppEnv:           "development",
+		Verifier:         stubVerifier{},
+		Blacklist:        blacklist.NewStore(""),
+		WaterService:     svc,
+		DisableRateLimit: true,
 	})
 
 	// Invalid from date -> 400

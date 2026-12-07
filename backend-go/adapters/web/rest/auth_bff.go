@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"golang.org/x/time/rate"
 
 	"github.com/pobx/water-smart-bill/backend-go/adapters/web/rest/handler"
 )
@@ -34,9 +35,21 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 	if clientID == "" {
 		clientID = "water-web"
 	}
-	httpClient := &http.Client{Timeout: 12 * time.Second}
+	httpClient := &http.Client{Timeout: 8 * time.Second}
+
+	var loginIPLimiter, loginUserLimiter *RateLimiterStore
+	if !cfg.DisableRateLimit {
+		// 1 req/s burst 10 per IP (avoids locking out coworkers on shared office NAT Wi-Fi)
+		loginIPLimiter = NewRateLimiterStore(rate.Limit(1), 10, 10*time.Minute, 5)
+		// 5 attempts/min burst 5 per (IP + username) to block targeted brute-force
+		loginUserLimiter = NewRateLimiterStore(rate.Every(12*time.Second), 5, 10*time.Minute, 15)
+	}
 
 	// POST /api/v1/auth/login — Native mobile login via Keycloak Direct Grant + atomic Single-Device registration
+	loginMiddlewares := []echo.MiddlewareFunc{}
+	if loginIPLimiter != nil {
+		loginMiddlewares = append(loginMiddlewares, loginIPLimiter.Middleware(ClientIPKey))
+	}
 	e.POST("/api/v1/auth/login", func(c echo.Context) error {
 		var body struct {
 			Username string `json:"username"`
@@ -50,6 +63,10 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 		password := body.Password
 		if username == "" || password == "" {
 			return handler.WriteProblem(c, http.StatusBadRequest, "Bad Request", "กรุณากรอกชื่อผู้ใช้งานและรหัสผ่าน")
+		}
+		if loginUserLimiter != nil && !loginUserLimiter.Allow("login:"+c.RealIP()+":"+strings.ToLower(username)) {
+			c.Response().Header().Set("Retry-After", "15")
+			return handler.WriteProblem(c, http.StatusTooManyRequests, "Too Many Requests", "มีการพยายามเข้าสู่ระบบบ่อยเกินไป กรุณารอสักครู่")
 		}
 		deviceID := strings.TrimSpace(c.Request().Header.Get("X-Device-Id"))
 		if deviceID == "" {
@@ -91,7 +108,7 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 			"token_type":       tokResp.TokenType,
 			"revoked_previous": revokedPrev,
 		})
-	})
+	}, loginMiddlewares...)
 
 	// POST /api/v1/auth/refresh — Refresh tokens while enforcing single-device ownership
 	e.POST("/api/v1/auth/refresh", func(c echo.Context) error {
