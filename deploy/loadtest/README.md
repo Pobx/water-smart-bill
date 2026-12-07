@@ -3,17 +3,22 @@
 Run **after** Sprint 3 VPS Postgres 16 + Shared Keycloak 3 Realms deployment is live on Staging:
 
 ```bash
-# 1. Obtain a Staging access token (never commit or log tokens)
+# 1. Obtain a Staging access token with device_id (never commit or log tokens)
+K6_DEVICE_ID="k6-loadtest-local"
 TOKEN="$(curl -fsS -X POST https://staging.api.wsbill.tech/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d "{\"username\":\"qa_automate_admin\",\"password\":\"${STAGING_TEST_PASSWORD}\"}" | jq -r '.access_token')"
+  -H "X-Device-Id: ${K6_DEVICE_ID}" \
+  -d "{\"username\":\"qa_automate_admin\",\"password\":\"${STAGING_TEST_PASSWORD}\",\"device_id\":\"${K6_DEVICE_ID}\"}" | jq -r '.access_token')"
 
 # 2. Execute Realistic Peak + 150 RPS Chaos Test
 k6 run \
   -e TARGET_API_URL=https://staging.api.wsbill.tech \
   -e BEARER_TOKEN="$TOKEN" \
+  -e DEVICE_ID="$K6_DEVICE_ID" \
   deploy/loadtest/k6-staging-load-and-chaos.js
 ```
+
+> **CI Automation:** This test runs automatically after `post-deploy-smoke` on every Staging deployment in `.github/workflows/deploy-backend.yml` (`post-deploy-loadtest` job), uploads `k6-summary.json` as an artifact, and posts the summary to GitHub Step Summary and Slack. Use `skip_loadtest: true` on `workflow_dispatch` only for emergency hotfixes.
 
 ## Pass Criteria & VPS Sizing Gate (KVM 2 -> KVM 4)
 - `server_500_errors == 0` (no panics or DB pool exhaustion)

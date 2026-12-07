@@ -20,6 +20,7 @@ import { Rate, Trend } from 'k6/metrics';
 
 const BASE_URL = (__ENV.TARGET_API_URL || 'https://staging.api.wsbill.tech').replace(/\/+$/, '');
 const TOKEN = __ENV.BEARER_TOKEN || '';
+const DEVICE_ID = __ENV.DEVICE_ID || '';
 const ALLOW_NON_STAGING = (__ENV.ALLOW_NON_STAGING || 'false').toLowerCase() === 'true';
 
 if (!ALLOW_NON_STAGING && !BASE_URL.includes('staging') && !BASE_URL.includes('localhost')) {
@@ -67,6 +68,9 @@ function authHeaders(extra = {}) {
   const h = { 'Content-Type': 'application/json', ...extra };
   if (TOKEN) {
     h.Authorization = `Bearer ${TOKEN}`;
+  }
+  if (DEVICE_ID) {
+    h['X-Device-Id'] = DEVICE_ID;
   }
   return h;
 }
