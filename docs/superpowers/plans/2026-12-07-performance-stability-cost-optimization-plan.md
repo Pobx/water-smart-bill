@@ -182,10 +182,13 @@ flowchart LR
    * **VPS #1 Stacks & Caddy (`deploy/caddy/Caddyfile`, `deploy/docker-compose.stack.yml`, `deploy/scripts/deploy-vps.sh`):**
      * รองรับ `STACK_ENV` แบบ dynamic สำหรับ `staging`, `prod_site1`, `prod_site2` (และ `prod_site3` บน VPS อื่น)
      * ไฟล์ env แยก: `deploy/.env.staging`, `deploy/.env.prod_site1`, `deploy/.env.prod_site2`
+     * Mapping โดเมน: `staging` (`staging.wsbill.tech`, `staging.api.wsbill.tech`), `prod_site1` (`prod-site1.wsbill.tech`, `prod-site1.api.wsbill.tech`), `prod_site2` (`prod-site2.wsbill.tech`, `prod-site2.api.wsbill.tech`), และ Shared Keycloak กลาง `auth.wsbill.tech` (`/realms/staging`, `/realms/prod_site1`, `/realms/prod_site2`)
    * **Firebase Hosting Multi-Site (`frontend-react/.firebaserc`, `frontend-react/firebase.json`):**
-     * เปลี่ยน target `prod` เดิมเป็น `prod_site1` และ `prod_site2` (คู่กับ `staging`)
-   * **GitHub Actions (`.github/workflows/deploy-backend.yml`, `deploy-web.yml`, `mobile-release.yml`):**
-     * เปลี่ยนตัวเลือก environment จาก `staging | prod` เป็น **`staging | prod_site1 | prod_site2`** (และรองรับ input site สำหรับ multi-VPS)
+     * ลบ target `prod` (`water-smart-bill`) ออกจาก repo (หมายเหตุ: ถ้า `water-smart-bill` เป็น default site ของโปรเจกต์ที่ Firebase Console ไม่ให้ลบ ให้ unlink custom domain แล้วไม่ต้อง deploy ทับ)
+     * ผูก 3 targets แยกขาด: `staging` -> `water-smart-bill-staging`, `prod_site1` -> `water-smart-bill-prod-site1`, `prod_site2` -> `water-smart-bill-prod-site2`
+   * **GitHub Actions & Mobile Default (`.github/workflows/deploy-backend.yml`, `deploy-web.yml`, `mobile-release.yml`):**
+     * เปลี่ยน Web/Backend target จาก `staging | prod` เป็น **`staging | prod_site1 | prod_site2`** (และรองรับ input site สำหรับ multi-VPS)
+     * **Mobile App (`mobile-flutter`):** คง default ชี้ที่ **`staging`** (`https://staging.api.wsbill.tech`, `https://auth.wsbill.tech/realms/staging`) ต่อไปก่อนจนกว่าจะทดสอบ services และ Phase 5 ครบถ้วน แล้วค่อยกลับมาขยาย Multi-Env Flavors (`prod_site1`, `prod_site2`) ตาม [2026-12-07-mobile-multi-environment-flavors.md](./2026-12-07-mobile-multi-environment-flavors.md)
 2. **Shared Keycloak (1 Container, 3 Realms) + `keycloak_db`:**
    * รัน **1 Keycloak Container** (`wsbill-keycloak`, `-Xms512m -Xmx1280m`, `KC_DB_POOL_MAX_SIZE=15`, `KC_HOSTNAME_STRICT=false`, `KC_PROXY_HEADERS=xforwarded`)
    * **Realms บน VPS #1:** `staging`, `prod_site1`, `prod_site2` (ยกเลิก realm `water-smart-bill` / `prod` เดิม; ส่วน VPS #2+ ใช้ `prod_site1`, `prod_site2`, `prod_site3`)
@@ -195,10 +198,9 @@ flowchart LR
    * แยก Database & Least-Privilege Role ขาดจากกัน:
      * VPS #1: `staging_db` (`staging_app`), `prod_site1_db` (`prod_site1_app`), `prod_site2_db` (`prod_site2_app`), `keycloak_db` (`kc_app`)
      * VPS #2+: `prod_site1_db`, `prod_site2_db`, `prod_site3_db`, `keycloak_db`
-   * Tuning สำหรับ 8 GB VPS: `shared_buffers=1GB`, `effective_cache_size=3GB`, `work_mem=8MB`, `max_connections=100`
-4. **Supabase -> VPS Postgres Cutover Runbook (Zero Data Loss):**
-   * Export จาก Supabase เฉพาะ `public` schema (และ `keycloak` schema) โดยไม่เอา Supabase internal schemas (`auth`, `storage`, `realtime`): `pg_dump -Fc -n public --no-owner --no-acl`
-   * Restore ลง `prod_site1_db` / `prod_site2_db` / `keycloak_db` -> รัน `SELECT setval(...)` ตรวจ sequence -> ตรวจ row count เทียบต้นทาง -> สลับ `DATABASE_URL` ใน `.env.*` แล้ว smoke test
+   * Tuning สำหรับ KVM 2 (`8 GB`): `shared_buffers=1GB`, `effective_cache_size=3GB`, `work_mem=8MB`, `max_connections=100` (และขยายเป็น `3GB`/`10GB`/`150` เมื่ออัปเกรดเป็น KVM 4)
+4. **VPS Postgres Clean Bootstrap & Fresh Seed (แทนการย้ายข้อมูลเก่าจาก Supabase):**
+   * เนื่องจากข้อมูลเดิมใน Supabase เป็นข้อมูลทดสอบทั้งหมด ให้สร้างฐานข้อมูลใหม่บน PostgreSQL 16 บน VPS แล้วให้ Go Backend รัน migrations (`000001..000009`) อัตโนมัติ + รันสคริปต์ seed บัญชีและข้อมูลตั้งต้นใหม่แยกตาม `staging`, `prod_site1`, `prod_site2` และปิดใช้งาน Supabase projects เดิมหลัง smoke test ผ่าน
 5. **Automated Encrypted Backup -> Cloudflare R2 (RPO <= 6 ชั่วโมง, \$0 Cost):**
    * Bucket `wsbill-pg-backups` พร้อม R2 Lifecycle ลบไฟล์อัตโนมัติหลัง **30 วัน** (อยู่ในโควต้าฟรี 10 GB)
    * ตั้ง Cron **`02:00`, `12:30`, `18:30`** วันละ 3 รอบ (ลด RPO จาก 24 ชม. เหลือ ~6 ชม.):
