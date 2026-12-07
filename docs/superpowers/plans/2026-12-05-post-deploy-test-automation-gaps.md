@@ -1,7 +1,9 @@
 # Post-Deploy Automated Test Coverage Expansion Plan (Deferred)
 
-> **Status:** `DEFERRED — WAIT FOR PRODUCTION/STAGING SERVER`
-> **Trigger to resume:** เมื่อ Deploy ขึ้น Hostinger VPS (Go Backend + Keycloak + Redis) + Supabase (PostgreSQL) + Firebase Hosting (React Web) เรียบร้อยแล้ว ให้กลับมาดำเนินการตามแผนนี้ทีละ Phase
+> **Status:** `SUPERSEDED (CI, Postgres RLS, Staging Smoke/E2E & Slack Implemented; Mobile Real-Device E2E Deferred)`
+> **Active Implementation Plan:** [2026-12-06-staging-automated-testing.md](./2026-12-06-staging-automated-testing.md)
+> **Deferred Mobile Runbook:** [mobile-flutter-real-device-e2e.md](../../testing/mobile-flutter-real-device-e2e.md)
+> **Trigger to resume Mobile E2E:** เมื่อได้รับเครื่องทดสอบจริง (Physical Android / iOS Device) ให้ดำเนินการต่อตาม `docs/testing/mobile-flutter-real-device-e2e.md`
 > **For agentic workers:** REQUIRED SUB-SKILL: Use `superpowers:subagent-driven-development` (recommended) or `superpowers:executing-plans` to implement this plan task-by-task when resumed. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** ปิดช่องว่างของ Automated Test ทั้ง 3 Layers ที่ยังขาดอยู่ (CI Pipeline สำหรับ Go + React, Real PostgreSQL RLS Integration Test, และ Flutter Real-Device/Emulator E2E + Staging Smoke Test) เพื่อให้ระบบมีความมั่นใจระดับ Production ครบทุกชั้น

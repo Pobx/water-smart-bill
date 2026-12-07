@@ -2,8 +2,8 @@
 # =============================================================================
 # Water Smart Bill — Slack Block Kit Deployment Notifier (Success & Failed)
 #
-# Supports 3 targets x 2 statuses (success / failed):
-#   --type backend|web|mobile
+# Supports 4 targets x 2 statuses (success / failed):
+#   --type backend|web|mobile|smoke
 #   --status success|failed
 #
 # Environment variables (all optional except SLACK_WEBHOOK_URL unless --dry-run):
@@ -46,8 +46,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "$TYPE" != "backend" && "$TYPE" != "web" && "$TYPE" != "mobile" ]]; then
-  echo "[ERR] --type must be backend, web, or mobile (got: '$TYPE')" >&2
+if [[ "$TYPE" != "backend" && "$TYPE" != "web" && "$TYPE" != "mobile" && "$TYPE" != "smoke" ]]; then
+  echo "[ERR] --type must be backend, web, mobile, or smoke (got: '$TYPE')" >&2
   exit 1
 fi
 
@@ -297,6 +297,83 @@ build_payload() {
               { type: "section", text: { type: "mrkdwn", text: ("*Error Details:*\n```" + $err + "```") } },
               { type: "actions", elements: [
                 { type: "button", style: "danger", text: { type: "plain_text", text: "View Build & Signing Logs" }, url: $pipeline }
+              ]}
+            ]
+          }]
+        }'
+      ;;
+    smoke:success)
+      local svc="${SERVICE_NAME:-water-smart-bill-staging}"
+      local live="${LIVE_URL:-https://staging.api.wsbill.tech/healthz}"
+      local summary="${SMOKE_SUMMARY:-All staging post-deploy smoke checks passed}"
+      local art_note="${ARTIFACTS_NOTE:-Artifacts attached in GitHub Actions run}"
+      jq -n \
+        --arg text "[SUCCESS] Staging Post-Deploy Smoke Test Passed: ${svc} (${ENV_NAME})" \
+        --arg svc "$svc" \
+        --arg env "$ENV_NAME" \
+        --arg summary "$summary" \
+        --arg dur "$DUR" \
+        --arg actor "@${ACTOR}" \
+        --arg art_note "$art_note" \
+        --arg commit_ctx "Commit: <${COMMIT_URL}|${SHORT_SHA}> — ${MSG_CLEAN}" \
+        --arg pipeline "$PIPELINE_URL" \
+        --arg live "$live" \
+        '{
+          text: $text,
+          attachments: [{
+            color: "#2EB67D",
+            blocks: [
+              { type: "header", text: { type: "plain_text", text: "✅ Staging Post-Deploy Smoke Test Passed", emoji: true } },
+              { type: "section", fields: [
+                { type: "mrkdwn", text: ("*Service:*\n`" + $svc + "`") },
+                { type: "mrkdwn", text: ("*Environment:*\n`" + $env + "`") },
+                { type: "mrkdwn", text: ("*Duration:*\n" + $dur) },
+                { type: "mrkdwn", text: ("*Triggered By:*\n" + $actor) }
+              ]},
+              { type: "section", text: { type: "mrkdwn", text: ("*Checks Summary:*\n" + $summary + "\n*Evidence:* " + $art_note) } },
+              { type: "context", elements: [{ type: "mrkdwn", text: $commit_ctx }] },
+              { type: "actions", elements: [
+                { type: "button", text: { type: "plain_text", text: "View Pipeline & Artifacts" }, url: $pipeline },
+                { type: "button", text: { type: "plain_text", text: "Live Endpoint" }, url: $live }
+              ]}
+            ]
+          }]
+        }'
+      ;;
+
+    smoke:failed)
+      local svc="${SERVICE_NAME:-water-smart-bill-staging}"
+      local stage="${FAILED_STAGE:-Post-Deploy Smoke / Playwright E2E}"
+      local art_note="${ARTIFACTS_NOTE:-Check GitHub Actions artifacts for screenshots/videos}"
+      jq -n \
+        --arg text "[FAILED] Staging Post-Deploy Smoke Test Failed: ${svc} (${ENV_NAME})" \
+        --arg svc "$svc" \
+        --arg env "$ENV_NAME" \
+        --arg stage "$stage" \
+        --arg dur "$DUR" \
+        --arg actor "@${ACTOR}" \
+        --arg art_note "$art_note" \
+        --arg err "$ERR_SNIPPET" \
+        --arg commit_ctx "Commit: <${COMMIT_URL}|${SHORT_SHA}> — ${MSG_CLEAN}" \
+        --arg pipeline "$PIPELINE_URL" \
+        '{
+          text: $text,
+          attachments: [{
+            color: "#E01E5A",
+            blocks: [
+              { type: "header", text: { type: "plain_text", text: "🚨 Staging Post-Deploy Smoke Test Failed", emoji: true } },
+              { type: "section", fields: [
+                { type: "mrkdwn", text: ("*Service:*\n`" + $svc + "`") },
+                { type: "mrkdwn", text: ("*Environment:*\n`" + $env + "`") },
+                { type: "mrkdwn", text: ("*Failed Stage:*\n`" + $stage + "`") },
+                { type: "mrkdwn", text: ("*Duration:*\n" + $dur) },
+                { type: "mrkdwn", text: ("*Triggered By:*\n" + $actor) },
+                { type: "mrkdwn", text: ("*Evidence:*\n" + $art_note) }
+              ]},
+              { type: "section", text: { type: "mrkdwn", text: ("*Error Details:*\n```" + $err + "```") } },
+              { type: "context", elements: [{ type: "mrkdwn", text: $commit_ctx }] },
+              { type: "actions", elements: [
+                { type: "button", style: "danger", text: { type: "plain_text", text: "View Logs & Artifacts" }, url: $pipeline }
               ]}
             ]
           }]
