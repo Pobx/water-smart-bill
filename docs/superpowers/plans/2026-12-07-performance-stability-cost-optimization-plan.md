@@ -65,11 +65,18 @@ flowchart LR
     PG -->|"Cron 02:00, 12:30, 18:30 (pg_dump + AES-256-PBKDF2)"| R2B[("Cloudflare R2 (Free 10 GB + $0 Egress, 30-Day Lifecycle)")]
 ```
 
-### Resource Budget ต่อ 1 VPS (`2 vCPU / 8 GB RAM / 100 GB NVMe`)
-* **Shared Keycloak (1 JVM, 3 Realms):** `-Xms512m -Xmx1280m`, `KC_DB_POOL_INITIAL_SIZE=2`, `KC_DB_POOL_MIN_SIZE=2`, `KC_DB_POOL_MAX_SIZE=15` -> ~`1.0–1.3 GB` RAM
-* **PostgreSQL 16 (1 Container, 4 DBs):** `shared_buffers=1GB`, `effective_cache_size=3GB`, `work_mem=8MB`, `max_connections=100` (`3×8 app + 15 KC + 10 admin/backup = ~49/100`) -> ~`1.5 GB` RAM
-* **Go Backend ×3 + Redis ×3 + Caddy:** Redis `maxmemory 256–512mb` -> ~`0.7–1.0 GB` RAM
-* **รวมใช้จริงทั้งหมด (รวม Staging แล้วบน VPS #1):** ~`3.3–3.8 GB` จาก `8 GB` (เหลือ > `4 GB` สำหรับ OS page cache และการรับ spike)
+### Resource Budget ต่อ 1 VPS (`KVM 2: 2 vCPU / 8 GB RAM` -> Scale Gate `KVM 4: 4 vCPU / 16 GB RAM`)
+* **Baseline (Hostinger KVM 2 — `2 vCPU / 8 GB RAM / 100 GB NVMe`):**
+  * **Shared Keycloak (1 JVM, 3 Realms):** `-Xms512m -Xmx1280m`, `KC_DB_POOL_INITIAL_SIZE=2`, `KC_DB_POOL_MIN_SIZE=2`, `KC_DB_POOL_MAX_SIZE=15` -> ~`1.0–1.3 GB` RAM
+  * **PostgreSQL 16 (1 Container, 4 DBs):** `shared_buffers=1GB`, `effective_cache_size=3GB`, `work_mem=8MB`, `max_connections=100` (`3×8 app + 15 KC + 10 admin/backup = ~49/100`) -> ~`1.5 GB` RAM
+  * **Go Backend ×3 + Redis ×3 + Caddy:** Redis `maxmemory 256–512mb` -> ~`0.7–1.0 GB` RAM
+  * **รวมใช้จริงทั้งหมด (รวม Staging แล้วบน VPS #1):** ~`3.3–3.8 GB` จาก `8 GB` (เหลือ > `4 GB` สำหรับ OS page cache และการรับ spike)
+* **Production Upgrade Plan (Hostinger KVM 4 — `4 vCPU / 16 GB RAM / 200 GB NVMe`, หมายเหตุ: Hostinger ข้ามจาก KVM 2 ไป KVM 4 ไม่มีแผน KVM 3):**
+  * **เงื่อนไขการอัปเกรด (Trigger):** หากผลทดสอบ Load Test ใน Phase 5 บน KVM 2 สำหรับ Production 3 Sites (150 RPS รวม) พบ CPU saturation (`> 80%` ต่อเนื่อง), latency ใกล้เพดาน `10s`, หรือ `503` queue เต็มบ่อย ให้ปรับสเปค VPS เป็น **KVM 4 (`4 vCPU / 16 GB RAM`)**
+  * **Tuning เมื่อขึ้น KVM 4:**
+    * PostgreSQL 16: `shared_buffers=3GB`, `effective_cache_size=10GB`, `work_mem=16MB`, `max_connections=150`
+    * Shared Keycloak: `-Xms1024m -Xmx2048m`, `KC_DB_POOL_MAX_SIZE=25`
+    * Go Backend (4 vCPU): ปรับ `DB_MAX_CONNS=12` และ `WithConcurrencyQueue(maxConcurrent: 10, maxWait: 3s)` ต่อ site (ยังคง Timeout Budget `<= 10s` ตามเดิม)
 
 ---
 
@@ -212,6 +219,7 @@ flowchart LR
 2. **Load & Chaos Test ด้วย `k6` (บน `staging` หรือ synthetic test org เท่านั้น — ห้ามยิงลงข้อมูลจริง):**
    * **Scenario 1 — Realistic Peak:** จำลอง 20–30 concurrent field readers sync batches + 5–10 web cashiers/admins ดูรายงาน & รับชำระพร้อมกัน -> ตรวจว่า response time อยู่ใน budget `<= 10s` และ 0 dropped readings
    * **Scenario 2 — Stress / Queue & Rate-Limit Chaos (150 RPS):** ยิง spike เกิน limit เพื่อยืนยันว่า Rate Limiter คืน `429`, Wait Queue คืน `503 + Retry-After` ภายใน `<= 3s`, ไม่มี Postgres OOM/panic, และมือถือ auto-retry สำเร็จครบ 100%
+   * **VPS Sizing Gate (KVM 2 -> KVM 4):** หาก KVM 2 (`2 vCPU / 8 GB`) ไม่ผ่านเกณฑ์ CPU `< 80%` หรือ `p95 <= 10s` สำหรับ 3 Sites ให้ขยับ Production VPS เป็น **Hostinger KVM 4 (`4 vCPU / 16 GB RAM`)** แล้วรันซ้ำเพื่อยืนยันผ่าน 100%
 3. **Backup & Restore Drill:**
    * รัน `backup-postgres-r2.sh` -> ดาวน์โหลดไฟล์จาก R2 -> ถอดรหัส & `pg_restore` ลง `staging_db` ทดสอบ -> ยืนยันข้อมูลและ Keycloak login ใช้งานได้ครบ 100%
 
