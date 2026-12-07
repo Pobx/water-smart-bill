@@ -198,7 +198,7 @@ func (s *WaterBillService) SaveRateConfig(ctx context.Context, claims applicatio
 	}
 	rc, err := s.Repository.SaveRateConfig(ctx, orgID, cmd)
 	if err == nil {
-		s.invalidateOrgKeys(orgID, "rate_config", "offline_bundle")
+		s.invalidateOrgKeys(orgID, "rate_config", "info", "offline_bundle")
 	}
 	return rc, err
 }
@@ -221,7 +221,7 @@ func (s *WaterBillService) UpdateRateConfig(ctx context.Context, claims applicat
 	}
 	rc, err := s.Repository.UpdateRateConfig(ctx, scoped, configID, cmd)
 	if err == nil {
-		s.invalidateOrgKeys(rc.OrgID, "rate_config", "offline_bundle")
+		s.invalidateOrgKeys(rc.OrgID, "rate_config", "info", "offline_bundle")
 	}
 	return rc, err
 }
@@ -359,20 +359,22 @@ func (s *WaterBillService) GetOfflineBundle(ctx context.Context, claims applicat
 				break
 			}
 		}
-		if invoices, invErr := s.Repository.ListUnpaidArrearsByOrg(ctx, scoped, activePeriodPtr); invErr == nil {
-			arrearsByMeter := make(map[int64][]application.MeterArrear)
-			for _, inv := range invoices {
-				arrearsByMeter[inv.MeterID] = append(arrearsByMeter[inv.MeterID], application.MeterArrear{
-					InvoiceID:  inv.ID,
-					InvoiceNo:  inv.InvoiceNo,
-					PeriodName: inv.PeriodName,
-					TotalPaid:  inv.TotalPaid,
-				})
-			}
-			for i := range meters {
-				if list := arrearsByMeter[meters[i].MeterID]; len(list) > 0 {
-					meters[i].Arrears = list
-				}
+		invoices, invErr := s.Repository.ListUnpaidArrearsByOrg(ctx, scoped, activePeriodPtr)
+		if invErr != nil {
+			return application.OfflineBundle{}, invErr
+		}
+		arrearsByMeter := make(map[int64][]application.MeterArrear)
+		for _, inv := range invoices {
+			arrearsByMeter[inv.MeterID] = append(arrearsByMeter[inv.MeterID], application.MeterArrear{
+				InvoiceID:  inv.ID,
+				InvoiceNo:  inv.InvoiceNo,
+				PeriodName: inv.PeriodName,
+				TotalPaid:  inv.TotalPaid,
+			})
+		}
+		for i := range meters {
+			if list := arrearsByMeter[meters[i].MeterID]; len(list) > 0 {
+				meters[i].Arrears = list
 			}
 		}
 		return application.OfflineBundle{
@@ -475,7 +477,11 @@ func (s *WaterBillService) CreateDebtNotice(ctx context.Context, claims applicat
 	if err != nil {
 		return application.DebtNotice{}, err
 	}
-	return s.Repository.InsertDebtNotice(ctx, scoped, cmd)
+	notice, err := s.Repository.InsertDebtNotice(ctx, scoped, cmd)
+	if err == nil {
+		s.invalidateScopedBundle(scoped, notice.OrgID)
+	}
+	return notice, err
 }
 
 func (s *WaterBillService) ListDebtNotices(ctx context.Context, claims application.Claims, filter application.DebtNoticeFilter) ([]application.DebtNotice, error) {
@@ -649,9 +655,10 @@ func (s *WaterBillService) GetCollectionReport(ctx context.Context, claims appli
 		report.PeriodName = fmt.Sprintf("งวดที่ %d", *filter.PeriodID)
 	}
 
+	var totalUnits float64
 	for _, inv := range invoices {
 		report.TotalInvoices++
-		report.TotalUnitsUsed += int64(inv.WaterUsed)
+		totalUnits += inv.WaterUsed
 		report.TotalWaterCharge += inv.Paid
 		report.TotalReserveFee += inv.ReserveMeter
 		report.TotalVatAmount += inv.Vat
@@ -659,9 +666,10 @@ func (s *WaterBillService) GetCollectionReport(ctx context.Context, claims appli
 		if strings.EqualFold(inv.Status, "paid") {
 			report.PaidInvoices++
 			report.TotalCollected += inv.TotalPaid
-			if strings.EqualFold(inv.PaymentMethod, "cash") {
+			switch strings.ToLower(strings.TrimSpace(inv.PaymentMethod)) {
+			case "cash":
 				report.TotalCash += inv.TotalPaid
-			} else {
+			case "promptpay", "qr", "bank_transfer", "transfer":
 				report.TotalPromptPay += inv.TotalPaid
 			}
 		} else {
@@ -669,7 +677,28 @@ func (s *WaterBillService) GetCollectionReport(ctx context.Context, claims appli
 		}
 	}
 
+	report.TotalUnitsUsed = int64(math.Round(totalUnits))
+	report.TotalWaterCharge = math.Round(report.TotalWaterCharge*100) / 100
+	report.TotalReserveFee = math.Round(report.TotalReserveFee*100) / 100
+	report.TotalVatAmount = math.Round(report.TotalVatAmount*100) / 100
+	report.TotalCollected = math.Round(report.TotalCollected*100) / 100
+	report.TotalCash = math.Round(report.TotalCash*100) / 100
+	report.TotalPromptPay = math.Round(report.TotalPromptPay*100) / 100
+
 	return report, nil
+}
+
+// sanitizeCSVCell neutralizes spreadsheet formula injection (CSV/DDE injection)
+// by prefixing cells that start with =, +, -, @, \t, or \r with a single quote.
+func sanitizeCSVCell(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	}
+	return s
 }
 
 func (s *WaterBillService) ExportCollectionReportCSV(ctx context.Context, claims application.Claims, filter application.CollectionReportFilter) ([]byte, error) {
@@ -706,7 +735,7 @@ func (s *WaterBillService) ExportCollectionReportCSV(ctx context.Context, claims
 
 	for _, inv := range report.Invoices {
 		row := []string{
-			inv.InvoiceNo,
+			sanitizeCSVCell(inv.InvoiceNo),
 			strconv.FormatInt(inv.MeterID, 10),
 			strconv.FormatFloat(inv.LastMeter, 'f', 2, 64),
 			strconv.FormatFloat(inv.CurrentMeter, 'f', 2, 64),
@@ -715,10 +744,10 @@ func (s *WaterBillService) ExportCollectionReportCSV(ctx context.Context, claims
 			strconv.FormatFloat(inv.ReserveMeter, 'f', 2, 64),
 			strconv.FormatFloat(inv.Vat, 'f', 2, 64),
 			strconv.FormatFloat(inv.TotalPaid, 'f', 2, 64),
-			inv.Status,
-			inv.PaymentMethod,
-			inv.ReceiptNo,
-			inv.PaidAt,
+			sanitizeCSVCell(inv.Status),
+			sanitizeCSVCell(inv.PaymentMethod),
+			sanitizeCSVCell(inv.ReceiptNo),
+			sanitizeCSVCell(inv.PaidAt),
 		}
 		if err := writer.Write(row); err != nil {
 			return nil, err

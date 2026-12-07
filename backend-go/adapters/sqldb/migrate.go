@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type migrationFile struct {
@@ -68,6 +71,9 @@ func (s *Store) runMigrations(ctx context.Context, dir string) error {
 	for _, f := range files {
 		var current string
 		err := conn.QueryRow(ctx, `SELECT checksum FROM schema_migrations WHERE name=$1`, f.Name).Scan(&current)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("check migration %s: %w", f.Name, err)
+		}
 		if err == nil && current == f.Checksum {
 			log.Printf("INFO: migration %s unchanged, skipped", f.Name)
 			continue
