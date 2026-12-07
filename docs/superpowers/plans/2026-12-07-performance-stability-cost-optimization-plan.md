@@ -1,50 +1,59 @@
-# Comprehensive Optimization Plan: Stability, Queue Resilience & Cost Optimization (3 Sites)
+# Comprehensive Optimization Plan: Stability, Queue Resilience & Cost Optimization (3 Sites / VPS)
 
-> **Date:** 2026-12-07  
-> **Target Scale:** 3 Sites × 50 RPS (Peak 150 RPS combined), < 20 field meter readers total, peak traffic before month-end  
-> **Priority:** **Stability & Graceful Queuing > Raw Speed > Minimum Infrastructure Cost**  
-> **Current Infra:** Hostinger VPS (`2 vCPU AMD EPYC`, `8 GB RAM`, `100 GB NVMe SSD`, `8 TB Bandwidth`) + Firebase Hosting Multi-Site + Supabase Nano
+> **Date:** 2026-12-07 (Revised after Solution Architect Review)  
+> **Target Scale:** 3 Sites per VPS × 50 RPS (Peak 150 RPS combined), < 20 field meter readers total, peak traffic before month-end  
+> **Priority:** **Stability & Graceful Queuing > Strict <= 10s Timeout Budget > Minimum Infrastructure Cost**  
+> **Current Infra:** Hostinger VPS (`2 vCPU AMD EPYC`, `8 GB RAM`, `100 GB NVMe SSD`, `8 TB Bandwidth`) + Firebase Hosting Multi-Site + Supabase Nano (to be migrated to VPS Postgres 16)
 
 ---
 
 ## 1. Executive Summary & Findings from Code Audit
 
-ระบบปัจจุบันทำงานได้ดีสำหรับการใช้งานทั่วไป แต่จากการตรวจสอบโค้ดจริงพบ **4 จุดเสี่ยงสำคัญ** ที่จะทำให้ระบบล่มเมื่อมีโหลดพร้อมกันหรือใช้ระยะยาว และพบ **โอกาสลดค่าใช้จ่ายเหลือ \$0 เพิ่มเติมจากค่า VPS**:
+จากการตรวจสอบโค้ดจริงและทบทวนสถาปัตยกรรมพบ **6 จุดเสี่ยงสำคัญ** ที่ต้องแก้ทั้งในระดับ SQL/Transaction, Security Isolation, Cache/Rate-Limit, Client Resilience และ Infra Topology ก่อนเปิดใช้งานจริง:
 
 | ปัญหาที่พบในโค้ด / สถาปัตยกรรมปัจจุบัน | ไฟล์อ้างอิง | ผลกระทบเมื่อโหลดพุ่ง / รัน 3 Sites |
 | :--- | :--- | :--- |
-| **1. `RecordMeterReading` ดึง `tw_invoice` ทั้งองค์กร 2 รอบต่อการจด 1 หลัง** | `backend-go/adapters/sqldb/store.go#L597-L673` | โจมตี DB ด้วย Full Scan (`ListInvoices` JOIN 5 ตารางไม่มี `LIMIT`) 2 ครั้ง/รายการ แม้ `client_reading_id` มี `UNIQUE` index อยู่แล้ว |
-| **2. `SyncOfflineReadings` วน loop ยิงทีละรายการ + ไม่จำกัด DB Pool** | `backend-go/application/services/water_bill_service.go#L217-L238` · `store.go#L23` | ซิงค์ 50 หลัง = ยิง DB หลายร้อย round-trips และ `pgxpool.New` ยังไม่ตั้ง `MaxConns` / timeout |
-| **3. Mobile `_isClientError` ตี `429 Too Many Requests` เป็น `failed` ถาวร** | `mobile-flutter/app/lib/core/sync/sync_engine.dart#L610-L611` | หาก Backend คืน `429` จาก Rate Limiter มือถือจะหยุด auto-retry ทันที รวมถึงปุ่ม Sync / Cloud Download ยังไม่มี Cooldown กันกดรัว |
-| **4. แยก Keycloak ×3 และเช่า Supabase Nano ×3** | `deploy/docker-compose.stack.yml#L42-L68` | กิน RAM VPS (~2.5–3 GB สำหรับ 3 JVM), Latency ข้ามประเทศ (~50–90 ms/query), และค่าใช้จ่าย Supabase Pro ×3 Nano (~$\$45$/เดือน) |
+| **1. `RecordMeterReading` Full-Scan + ขาด `org_id` Check + TOCTOU Race** | `backend-go/adapters/sqldb/store.go#L597-L673` | ดึง `tw_invoice` ทั้งองค์กร 2 รอบ/รายการ, `SELECT`/`UPDATE tw_meter_infos` ไม่กรอง `AND org_id = $2` (เสี่ยง Cross-Tenant IDOR), และไม่มี `FOR UPDATE` / `23505` guard |
+| **2. `SyncOfflineReadings` Loop N+1 + กับดัก Single-TX Rollback** | `backend-go/application/services/water_bill_service.go#L217-L238` · `store.go#L23` | ซิงค์ 50 หลัง = ยิง DB หลายร้อย round-trips, `pgxpool.New` ยังไม่ตั้ง `MaxConns`, และหากรวมเป็น 1 TX โดยไม่มี `SAVEPOINT` รายการผิด 1 หลังจะตีทั้ง 50 หลังเป็น `failed` |
+| **3. Full-Scan Traps เพิ่มเติมอีก 6 จุด + ขาด DB Indexes** | `water_bill_service.go#L262,L518` · `store.go#L334,L352,L585,L875,L1653-L1716` | `GetOfflineBundle`, `GetCollectionReport`, `GetLiffPortalData` (public `orgID=nil` + fallback `users[0]`), `PayInvoice`, `CreateMeter`, `CreateHomeowner`, `UpdateHomeownerAvatar` ดึงทั้งตารางเข้า RAM |
+| **4. Mobile `_isClientError` ตี `429`/`408` เป็น `failed` ถาวร + Web Date Auto-Fetch** | `sync_engine.dart#L610-L611` · `useReports.ts#L62-L66` | `429` ทำให้มือถือหยุด retry ทันที, ปุ่ม Sync/Bootstrap ขาด cooldown, และหน้าเว็บยิง Report API ทุกครั้งที่แก้ date input โดยไม่ debounce |
+| **5. CORS `*` & Cache Eviction / Wildcard Invalidation** | `server.go#L41-L45` · `docker-compose.stack.yml#L31` | `server.go` hardcode `AllowOrigins: ["*"]`, Redis `DEL` ใช้ `*` ไม่ได้, และ `--maxmemory 256mb` + `volatile-ttl` อาจเตะ `blacklist:jwt:*` ออกก่อน cache |
+| **6. แยก Keycloak ×3 และเช่า Supabase Nano ×3** | `deploy/docker-compose.stack.yml#L42-L68` | กิน RAM VPS (~2.5–3 GB สำหรับ 3 JVM), Latency ข้ามประเทศ (~50–90 ms/query), และค่าใช้จ่าย Supabase Pro ×3 Nano (~$\$45$/เดือน) |
 
 > **จุดแข็งที่มีอยู่แล้วในโค้ด (ไม่ต้องรื้อสร้างใหม่):**
-> - Flutter `SyncEngine` มี Offline SQLite Queue + Single-Flight + Idempotent `client_reading_id` (`kSyncBatchSize = 50`) + `WorkManager` retry backoff (`5s → 15m`) และรูปมิเตอร์ทำ OCR บนเครื่องแล้วไม่ได้อัปโหลดขึ้นเซิร์ฟเวอร์ (`sync_engine.dart#L210-L212`)
+> - Flutter `SyncEngine` มี Offline SQLite Queue + Single-Flight + Idempotent `client_reading_id` (`kSyncBatchSize = 50`) + `WorkManager` retry backoff (`5s -> 15m`) และรูปมิเตอร์ทำ OCR บนเครื่องแล้วไม่ได้อัปโหลดขึ้นเซิร์ฟเวอร์ (`sync_engine.dart#L210-L212`)
 > - Go `Keycloak Verifier` (`backend-go/adapters/keycloak/verifier.go#L63-L97`) ตรวจ JWT RS256 ใน RAM จาก cached JWKS **ไม่ได้ยิง Keycloak ทุก API request**
 > - `backend-go/go.mod` มี `golang.org/x/sync` (`singleflight`) และ `golang.org/x/time` (`rate`) พร้อมใช้งานแล้วไม่ต้องลง package เพิ่ม
 > - Web `Export Excel` (`frontend-react/src/features/reports/DailyCollectionReport.tsx#L44-L88`) สร้างไฟล์ในเบราว์เซอร์ด้วย SheetJS ไม่ได้ยิง DB ซ้ำ
 
 ---
 
-## 2. Target Architecture (เสถียร + ต่อคิวรอได้ + ต้นทุนต่ำสุด)
+## 2. Target Architecture (3 Isolated Sites per VPS + 1 Shared DB + 1 Shared Keycloak)
+
+### กติกาการจัดสรร Site ต่อ 1 VPS
+* **1 VPS รองรับสูงสุด 3 Sites** (`3 Backend + 3 Redis + 1 Shared Keycloak (3 Realms) + 1 PostgreSQL 16 (4 DBs: 3 App DBs + 1 keycloak_db) + 1 Caddy`)
+* **VPS เครื่องหลัก (VPS #1 — ยกเลิก `prod` เดิม):**
+  * Sites: **`staging`**, **`prod_site1`**, **`prod_site2`** (ยกเลิก environment/realm `prod` เดิม เปลี่ยนเป็น `staging`, `prod_site1`, `prod_site2` ทั้งใน Caddy, Docker Stack, Keycloak Realms, Firebase Multi-Site และ GitHub Environments)
+* **VPS เครื่องถัดไป (VPS #2+ — Production-only VPS):**
+  * Sites: **`prod_site1`**, **`prod_site2`**, **`prod_site3`** (ไม่มี `staging`)
 
 ```mermaid
 flowchart LR
-    Internet((Users / Mobile / Web<br/>Peak < 20 Readers)) --> Caddy["Shared Caddy (1 ตัว)<br/>Auto-HTTPS + Security Headers"]
+    Internet["Users / Mobile / Web (Peak < 20 Readers)"] --> Caddy["Shared Caddy (1 Container) Auto-HTTPS + Security Headers"]
 
-    Caddy --> B1["backend-site1<br/>RateLimit + WaitQueue(5) + Pool(8)"]
-    Caddy --> B2["backend-site2<br/>RateLimit + WaitQueue(5) + Pool(8)"]
-    Caddy --> B3["backend-site3<br/>RateLimit + WaitQueue(5) + Pool(8)"]
-    Caddy --> KC["Shared Keycloak (1 ตัว, 3 Realms)<br/>-Xms512m -Xmx1280m"]
+    Caddy --> B1["backend-staging / prod_site1 (RateLimit + Queue 3s + Pool 8)"]
+    Caddy --> B2["backend-prod_site1 / prod_site2 (RateLimit + Queue 3s + Pool 8)"]
+    Caddy --> B3["backend-prod_site2 / prod_site3 (RateLimit + Queue 3s + Pool 8)"]
+    Caddy --> KC["Shared Keycloak (1 Container, 3 Realms: staging, prod_site1, prod_site2)"]
 
     B1 --- R1["redis-site1 (ACL: blacklist + session + cache)"]
     B2 --- R2["redis-site2 (ACL: blacklist + session + cache)"]
     B3 --- R3["redis-site3 (ACL: blacklist + session + cache)"]
 
     subgraph PG["PostgreSQL 16 Container (db_net internal, No Public Port)"]
-        DB1[("site1_db (user: site1_app)")]
-        DB2[("site2_db (user: site2_app)")]
-        DB3[("site3_db (user: site3_app)")]
+        DB1[("staging_db / site1_db (user: site1_app)")]
+        DB2[("prod_site1_db / site2_db (user: site2_app)")]
+        DB3[("prod_site2_db / site3_db (user: site3_app)")]
         DBK[("keycloak_db (user: kc_app)")]
     end
 
@@ -53,131 +62,164 @@ flowchart LR
     B3 --> DB3
     KC --> DBK
 
-    PG -->|"Cron 02:00 (pg_dump + AES-256 encrypt)"| R2B[("Cloudflare R2<br/>Free 10 GB + $0 Egress<br/>30-Day Lifecycle")]
+    PG -->|"Cron 02:00, 12:30, 18:30 (pg_dump + AES-256-PBKDF2)"| R2B[("Cloudflare R2 (Free 10 GB + $0 Egress, 30-Day Lifecycle)")]
 ```
 
-### Resource Budget บน VPS (`2 vCPU / 8 GB RAM / 100 GB NVMe`)
-- **Shared Keycloak (1 JVM, 3 Realms):** ~`1.0–1.3 GB` RAM
-- **PostgreSQL 16 (1 Container, 4 DBs):** `shared_buffers=1GB`, `effective_cache_size=3GB`, `max_connections=100` → ~`1.5 GB` RAM
-- **Go Backend ×3 + Redis ×3 + Caddy:** ~`0.6–0.8 GB` RAM
-- **รวมใช้จริง:** ~`3.2–3.8 GB` จาก `8 GB` (เหลือ > `4 GB` สำหรับ OS page cache และการรอคิวตอน peak)
+### Resource Budget ต่อ 1 VPS (`2 vCPU / 8 GB RAM / 100 GB NVMe`)
+* **Shared Keycloak (1 JVM, 3 Realms):** `-Xms512m -Xmx1280m`, `KC_DB_POOL_INITIAL_SIZE=2`, `KC_DB_POOL_MIN_SIZE=2`, `KC_DB_POOL_MAX_SIZE=15` -> ~`1.0–1.3 GB` RAM
+* **PostgreSQL 16 (1 Container, 4 DBs):** `shared_buffers=1GB`, `effective_cache_size=3GB`, `work_mem=8MB`, `max_connections=100` (`3×8 app + 15 KC + 10 admin/backup = ~49/100`) -> ~`1.5 GB` RAM
+* **Go Backend ×3 + Redis ×3 + Caddy:** Redis `maxmemory 256–512mb` -> ~`0.7–1.0 GB` RAM
+* **รวมใช้จริงทั้งหมด (รวม Staging แล้วบน VPS #1):** ~`3.3–3.8 GB` จาก `8 GB` (เหลือ > `4 GB` สำหรับ OS page cache และการรับ spike)
 
 ---
 
-## 3. Roadmap การปรับปรุง (5 Phases)
+## 3. Strict Timeout Budget (`<= 10 วินาที` End-to-End บน Server)
 
-### Phase 1: Backend Database Query, Pool Tuning & Bounded Wait Queue (ROI สูงสุด)
-**เป้าหมาย:** แก้คอขวด DB และให้ระบบ "ยืนรอคิวอย่างสุภาพ" เมื่อ DB เต็มแทนที่จะล่ม
+ทุก Request ที่เข้ามาที่ Go Backend ต้องจบหรือคืนสถานะอย่างสุภาพภายใน **`<= 10 วินาที`** เสมอ เพื่อไม่ให้ goroutine และ DB connection ค้างสะสมบน `2 vCPU`:
 
-1. **เลิก Full-Scan `ListInvoices` ใน `RecordMeterReading`** (`backend-go/adapters/sqldb/store.go`)
-   - สร้าง helper query เฉพาะทาง:
-     - `getInvoiceByClientReadingID(ctx, orgID, clientReadingID)` (`WHERE inv.org_id = $1 AND inv.client_reading_id = $2 AND inv.deleted_at IS NULL LIMIT 1`) ใช้ index `UNIQUE` ที่มีอยู่แล้ว
-     - `getInvoiceByID(ctx, orgID, invID)` (`WHERE inv.org_id = $1 AND inv.id = $2 AND inv.deleted_at IS NULL LIMIT 1`)
-   - ใช้ `tx, err := s.db.Begin(ctx)` ครอบการอ่าน `last_meter_recording` + insert `tw_invoice` + update `tw_meter_infos` (หรือ `SELECT ... FOR UPDATE` กัน race condition กรณีส่งซ้ำพร้อมกัน)
-2. **Batch Transaction สำหรับ `SyncOfflineReadings`** (`backend-go/application/services/water_bill_service.go` & `store.go`)
-   - ดึง `GetActiveRateConfig` เพียง **1 ครั้ง** ต่อ 1 batch (แทนที่จะดึงซ้ำ 50 รอบ)
-   - ประมวลผลทั้ง batch ใน single database transaction เพื่อลด network round-trip และ lock contention
-3. **ปรับจูน `pgxpool` ใน `NewStore`** (`backend-go/adapters/sqldb/store.go#L22-L39`)
-   - ใช้ `pgxpool.ParseConfig(databaseURL)` กำหนด:
-     - `MaxConns = 8` (หรืออ่านจาก env `DB_MAX_CONNS`, default `8`) ต่อ site เพื่อไม่ให้เปิด connection เกินโควต้า DB
-     - `MinConns = 1`, `MaxConnLifetime = 30m`, `MaxConnIdleTime = 5m`, `HealthCheckPeriod = 1m`
-     - หากใช้ Supabase Transaction Pooler (`:6543`) รองรับ config `DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol`
-4. **เพิ่ม Bounded Wait Queue (Semaphore) สำหรับ Heavy Endpoints** (`backend-go/adapters/web/rest/`)
-   - สร้าง middleware `WithConcurrencyQueue(maxConcurrent int, maxWait time.Duration)` สำหรับ `/tabwater/readings/sync`, `/tabwater/offline-bundle`, `/tabwater/reports/collections`:
-     - ตัวอย่าง: อนุญาตเข้าทำงานกับ DB พร้อมกันได้ **`5` requests/site**, request ที่ `6..N` **ยืนรอคิวได้สูงสุด `15 วินาที`**
-     - ถ้ารอครบ 15 วินาทียังไม่ว่าง → ตอบ **`503 Service Unavailable`** พร้อม header **`Retry-After: 5`** เพื่อให้ Flutter `WorkManager` มารับช่วงส่งต่ออัตโนมัติ (ไม่ทำ DB ล่มและไม่ทิ้งข้อมูล)
-   - ใส่ `context.WithTimeout` ประจำแต่ละ request (`20s` สำหรับ sync, `10s` สำหรับ endpoints ทั่วไป)
+| Layer / Component | Timeout / Limit | พฤติกรรมเมื่อเกินเวลา |
+| :--- | :--- | :--- |
+| **Go `http.Server`** | `ReadHeaderTimeout: 5s`, `ReadTimeout: 10s`, `WriteTimeout: 10s`, `IdleTimeout: 60s` | ปิดการค้าง connection ระดับ TCP/HTTP |
+| **Bounded Wait Queue (`WithConcurrencyQueue`)** | Max concurrent = `5` req/site, **Max Wait = `3s`** | คิวเต็มเกิน `3s` -> คืน **`503 Service Unavailable`** + `Retry-After: 5` ทันที |
+| **DB Context (`context.WithTimeout`)** | **`6s`** สำหรับ heavy endpoints (`/readings/sync`, `/offline-bundle`, `/reports/collections`) และ **`4s`** สำหรับ CRUD ทั่วไป (เริ่มนับ **หลังได้ slot ในคิว**) | รวมเวลาในคิว (`<= 3s`) + DB (`<= 6s`) + serialization (`<= 1s`) = **ไม่เกิน `10s`** |
+| **Caddy Reverse Proxy** | `dial_timeout 2s`, `response_header_timeout 10s` | Proxy ไม่ stall เกินเพดาน server |
+| **Flutter `apiDioProvider`** | `connectTimeout: 8s`, `receiveTimeout: 12s` | ให้ margin 2s เพื่อรับ JSON `503`/`429`/`504` จาก server ได้ครบก่อนตัด socket |
 
 ---
 
-### Phase 2: Redis Config Caching (`~cache:*`) + Singleflight + API Rate Limiter
-**เป้าหมาย:** ลดโหลดอ่าน Config บน Postgres ลง 70–90% และกันบอท/กดรัวตั้งแต่ชั้น Go
+## 4. Roadmap การปรับปรุง (5 Phases)
 
-1. **ขยาย Redis ACL อย่างปลอดภัย** (`deploy/docker-compose.stack.yml#L30` & `docs/adr/0013`)
-   - ปรับ ACL user `backend` เป็น:
-     ```text
-     user backend on >$REDIS_PASSWORD ~blacklist:* ~active_session:* ~cache:* +ping +get +setex +exists +del +unlink
-     ```
-   - ยังคงปิด `user default off` และบล็อก `FLUSHALL`, `FLUSHDB`, `CONFIG`, `SHUTDOWN`, `EVAL` 100%
-2. **Redis Config Cache + `singleflight`** (`backend-go/adapters/cache/` + `services/`)
-   - นำ `golang.org/x/sync/singleflight` มาใช้ป้องกัน Cache Stampede (หาก cache หมดอายุและมีคนกดพร้อมกัน 20 คน ให้ query DB แค่ 1 ครั้งแล้วแชร์ผลให้ทุกคน)
-   - คีย์ที่แคชบน Redis (เก็บเป็น JSON, TTL `5–15 นาที`):
-     - `cache:org:{org_id}:info` (`GetOrganization`)
-     - `cache:org:{org_id}:rate_config` (`GetActiveRateConfig` + tiers)
-     - `cache:org:{org_id}:periods` (`ListPeriods`)
-     - `cache:org:{org_id}:routes` (`FindMeterRoutes`)
-     - `cache:org:{org_id}:zones` (`ListZones`)
-     - `cache:org:{org_id}:offline_bundle:{zone_id}` (TTL `3 นาที` + ETag support)
-   - **Auto-Invalidation:** สั่ง `DEL` คีย์ที่เกี่ยวข้องทันทีเมื่อ Admin แก้ไขข้อมูล (`UpsertOrganization`, `SaveRateConfig`, `UpdateRateConfig`, `CreatePeriod`, `CreateZone`, `CreateMeter`)
-   - **Fail-Open Fallback:** หาก Redis ชั่วคราวไม่ตอบสนอง ให้ข้ามไปอ่าน Postgres ตามปกติเพื่อไม่ให้ระบบหยุดชะงัก
-3. **API Rate Limiter ด้วย `golang.org/x/time/rate`** (`backend-go/adapters/web/rest/`)
-   - แยก 2 Tier (keyed by Authenticated `user_sub` หรือ Client IP):
-     - **General API:** `20 req/s`, burst `40`
-     - **Heavy Endpoints (`/offline-bundle`, `/readings/sync`, `/reports/collections`, `/auth/login`):** `1 req / 3s`, burst `3`
-   - เมื่อเกินโควต้า → คืน **`429 Too Many Requests`** + `Retry-After: 5` ก่อนถึง Postgres
+### Phase 1: Backend Database Query, Savepoint Batch TX, Indexes & Bounded Wait Queue
+**เป้าหมาย:** แก้คอขวด DB ทั้งหมด, อุดช่องโหว่ IDOR, และบังคับ Timeout Budget `<= 10s`
+
+1. **แก้ `RecordMeterReading` + อุดช่องโหว่ IDOR (`backend-go/adapters/sqldb/store.go`):**
+   * สร้าง helper query เฉพาะทาง:
+     * `getInvoiceByClientReadingID(ctx, orgID, clientReadingID)` (`WHERE inv.org_id = $1 AND inv.client_reading_id = $2 AND inv.deleted_at IS NULL LIMIT 1`)
+     * `getInvoiceByID(ctx, orgID, invID)` (`WHERE inv.org_id = $1 AND inv.id = $2 AND inv.deleted_at IS NULL LIMIT 1`)
+   * **แก้จุดเสี่ยง IDOR (`store.go#L615,L648`):** เพิ่ม `AND org_id = $2 AND deleted_at IS NULL FOR UPDATE` ใน `SELECT` และ `AND org_id = $3` ใน `UPDATE tw_meter_infos` (พร้อมดึง `recorderID` จริงจาก `claims.UserID` แทน hardcode `1`)
+   * จัดการ PostgreSQL unique violation `23505` บน `client_reading_id` เพื่อคืนข้อมูลเดิมแบบ idempotent (กัน TOCTOU race) และแยกกรณี `inv_no` ชนกันให้คืน `409 Conflict`
+2. **แก้ `SyncOfflineReadings` ด้วย Single Batch TX + Per-Item `SAVEPOINT`:**
+   * ดึง `GetActiveRateConfig` เพียง **1 ครั้ง** ต่อ 1 batch
+   * Lock `tw_meter_infos` เฉพาะ `meter_id` ที่อยู่ใน batch แบบเรียงลำดับ (`ORDER BY meter_id ASC`) ด้วย `FOR UPDATE` เพื่อกัน Deadlock
+   * วนประมวลผลแต่ละรายการภายใต้ **PostgreSQL `SAVEPOINT` (`tx.Begin(ctx)` nested sub-tx ใน `pgx/v5`)**:
+     * หากรายการที่ `i` ผ่าน -> `subTx.Commit()` (Release Savepoint)
+     * หากรายการที่ `i` เกิด `23505` (`client_reading_id` ซ้ำ) -> `subTx.Rollback()` แล้วดึง invoice เดิมมาใส่ผลลัพธ์
+     * หากรายการที่ `i` ผิดพลาดเฉพาะตัว (เช่น `CurrentMeter < lastReading` หรือ `ErrNotFound`) -> **`subTx.Rollback()` เฉพาะ savepoint นั้น** แล้วเก็บเข้า `failed_items` โดยไม่ทำให้ 49 รายการที่ถูกต้องถูก rollback ตาม
+     * คืน `200 OK` พร้อม `invoices` (รายการที่สำเร็จ/ซ้ำ) + `failed_items` (ถ้ามี) เพื่อให้ Flutter จัดการรายตัวได้แม่นยำ
+3. **กำจัด Full-Scan Traps ที่เหลืออีก 6 จุด (`store.go` & `water_bill_service.go`):**
+   * **`GetOfflineBundle` (`water_bill_service.go#L262`):** แทนที่ `ListInvoices(ctx, claims, "", nil)` ด้วย `ListUnpaidArrearsByOrg(ctx, orgID, activePeriodID)` (`WHERE org_id = $1 AND deleted_at IS NULL AND status IN ('invoice','owe') AND ($2::bigint IS NULL OR inv_period_id_fk <> $2)`)
+   * **`GetCollectionReport` (`water_bill_service.go#L518-L539`):** Push `from`/`to` date filter ลง PostgreSQL SQL (พร้อม `COALESCE(paid_at, recorded_at)` index range) แทนการดึงทั้งหมดมากรองใน Go
+   * **`GetLiffPortalData` (`store.go#L1653-L1716`):** เปลี่ยนจาก `ListHomeowners(nil)`/`ListMeters(nil)`/`ListInvoices(nil)` เป็น indexed point-lookup ตาม `line_user_id` / `meternumber` / `house_no` และ **ลบ fallback `users[0]` ทิ้ง** (คืน `ErrNotFound` หากไม่พบ ป้องกัน Cross-Tenant PII Leak และ DoS)
+   * **`PayInvoice` (`#L875`), `CreateMeter` (`#L585`), `CreateHomeowner` (`#L334`), `UpdateHomeownerAvatar` (`#L352`):** เปลี่ยนจากเรียก `List*` เป็น `getInvoiceByID` / `getMeterByID` / `getHomeownerByID`
+4. **เพิ่ม Database Performance Indexes (`backend-go/db/migrations/000009_performance_indexes.up.sql`):**
+   * `tw_invoice (org_id, inv_period_id_fk) WHERE deleted_at IS NULL`
+   * `tw_invoice (org_id, meter_id_fk, status) WHERE deleted_at IS NULL`
+   * `tw_invoice (org_id, paid_at DESC) WHERE deleted_at IS NULL`
+   * `tw_meter_infos (org_id, undertake_zone_id) WHERE deleted_at IS NULL`
+   * `tw_meter_infos (user_id, org_id) WHERE deleted_at IS NULL`
+   * `users (org_id, line_user_id) WHERE deleted_at IS NULL AND line_user_id <> ''`
+5. **ปรับจูน `pgxpool` + Bounded Wait Queue (`<= 10s` Budget):**
+   * `MaxConns = 8` (env `DB_MAX_CONNS`), `MinConns = 1`, `MaxConnLifetime = 30m`, `MaxConnIdleTime = 5m`, `HealthCheckPeriod = 1m`
+   * `WithConcurrencyQueue(maxConcurrent: 5, maxWait: 3s)` สำหรับ `/tabwater/readings/sync`, `/tabwater/offline-bundle`, `/tabwater/reports/collections` + `context.WithTimeout` (`6s` หลังเข้าคิว) และ `http.Server` timeout (`10s` hard ceiling)
+
+---
+
+### Phase 2: Cache (`singleflight`) + API Rate Limiter + CORS Hardening
+**เป้าหมาย:** ลดโหลดอ่าน Config/Bundle บน Postgres 70–90% โดยไม่เสี่ยง Cache Eviction ชน Auth Blacklist
+
+1. **ป้องกัน Cache Stampede + Cache Invalidation แบบไม่ต้องใช้ Wildcard `DEL`:**
+   * ใช้ **`golang.org/x/sync/singleflight`** ครอบ query ที่ถูกเรียกบ่อย (`GetOrganization`, `GetActiveRateConfig`, `ListPeriods`, `FindMeterRoutes`, `ListZones`, `GetOfflineBundle`)
+   * **ออกแบบ Key ให้ Invalidate ได้ใน O(1) (ไม่ต้องใช้ `KEYS`/`SCAN` ที่ ACL บล็อก):**
+     * Cache key เดียวต่อ org: `cache:org:{org_id}:offline_bundle` (เก็บทุก zone แล้ว filter `zone_id` ใน Go RAM, TTL `3 นาที` + ETag check ก่อนส่ง body)
+     * **Complete Invalidation List:** สั่งลบ cache ทันทีเมื่อเกิด:
+       * Config/Master: `UpsertOrganization`, `SaveRateConfig`, `UpdateRateConfig`, `CreatePeriod`, `CreateZone`, `CreateMeter`
+       * Meter/Invoice/User State: `RecordMeterReading`, `SyncOfflineReadings`, `PayInvoice`, `PayInvoicesBulk`, `CutMeter`, `RestoreMeter`, `CreateHomeowner`, `UpdateHomeownerAvatar` -> ลบ `offline_bundle` ของ `org_id` นั้น
+   * **ป้องกัน `cache:*` เตะ `blacklist:jwt:*` ออกจาก Redis (`hunt-jwt`):**
+     * เนื่องจาก 1 Backend container ต่อ site รันตัวเดียว (ไม่ต้องแชร์ cache ข้าม process) สามารถเลือกใช้ **In-Process Bounded Memory Cache + `singleflight`** สำหรับ `cache:org:*` (0 network hop, 0 risk ต่อ Redis `blacklist:jwt:*` และ `active_session:*`) หรือหากใช้ Redis `~cache:*` ให้เพิ่ม Redis `--maxmemory 512mb` และจำกัดขนาด/จำนวน key ไม่ให้เกิน `20%` ของ memory เพื่อไม่ให้ `volatile-ttl` ไปไล่ลบ JWT Blacklist
+   * **Fail-Open Fallback:** สำหรับ `cache:*` เท่านั้น (ห้าม fail-open กับ `blacklist:jwt:*`)
+2. **API Rate Limiter ด้วย `golang.org/x/time/rate` (Proxy-Aware + TTL Cleanup):**
+   * ตั้งค่า Echo `e.IPExtractor` ให้เชื่อถือ `X-Real-IP` / `X-Forwarded-For` เฉพาะจาก Caddy Docker network (กันมองเห็นเป็น IP Caddy ตัวเดียว)
+   * **Authenticated Routes (วางหลัง `authMiddleware`, key ด้วย `claims.Subject`):**
+     * General API: `20 req/s`, burst `40`
+     * Heavy Endpoints (`/offline-bundle`, `/readings/sync`, `/reports/collections`): `1 req / 3s`, burst `3`
+   * **Public Auth Route (`/api/v1/auth/login`):** key ด้วย `IP + username` (e.g. `1 req/s` burst `10` ต่อ IP และ `5 req/min` ต่อ username) เพื่อไม่ให้พนักงานภาคสนามใน Wi-Fi อบต. เดียวกันโดน block พร้อมเปิด `bruteForceProtected: true` ใน Keycloak Realm
+   * เพิ่ม background goroutine กวาดลบ stale limiter entries ทุก 5 นาที (ป้องกัน memory leak) และคืน **`429 Too Many Requests`** + `Retry-After: 5`
+3. **CORS Enforcement (`backend-go/adapters/web/rest/server.go#L41-L45`):**
+   * อ่าน `CORS_ALLOWED_ORIGINS` จาก environment แทน `AllowOrigins: []string{"*"}` (fallback localhost เฉพาะ non-prod local dev)
 
 ---
 
 ### Phase 3: Mobile App & Web Anti-Spam / Retry Resilience
-**เป้าหมาย:** ป้องกันผู้ใช้กดปุ่ม Sync / Export / Download ซ้ำรัว ๆ และรองรับการรอคิวอย่างถูกต้อง
+**เป้าหมาย:** ป้องกันกดรัวจากหน้าจอ และให้มือถือรอคิว/retry สอดคล้องกับเพดาน `<= 10s` ของ Server
 
-1. **Flutter: แก้บั๊ก `429` / `408` ใน `SyncEngine`** (`mobile-flutter/app/lib/core/sync/sync_engine.dart`)
-   - แก้ `_isClientError` (`#L610-L611`): ยกเว้น **`408` (Request Timeout)** และ **`429` (Too Many Requests)** **ไม่ให้ถือเป็น permanent failure** — ต้องให้เข้า path retry (revert เป็น `pending` + backoff) เช่นเดียวกับ `503`
-   - อ่าน header `Retry-After` จาก response (`429`/`503`) หากมี และใช้ร่วมกับ `computeSyncBackoff(attempts, jitterFactor: random(-0.2..+0.2))` เพื่อกระจายเวลาส่งใหม่ไม่ให้ชนกัน
-   - ปรับ `receiveTimeout` ใน `apiDioProvider` (`bootstrap_controller.dart#L17`) สำหรับ sync เป็น `45s` เพื่อให้ทัน wait queue ของ server (`15s queue + 20s batch`)
-2. **Flutter: Cooldown & Empty Queue Guard** (`sync_controller.dart`, `sync_queue_screen.dart`, `bootstrap_controller.dart`)
-   - ใน `SyncController.syncNow()`:
-     - ใส่ `if (state.isSyncing) return ...`
-     - ใส่ **Cooldown `15 วินาที`** หลังซิงค์สำเร็จแต่ละครั้ง (กันกดปุ่ม `ซิงค์ตอนนี้` รัว ๆ)
-     - ใน `SyncQueueScreen`: **Disable ปุ่ม `ซิงค์ตอนนี้`** เมื่อ `pendingItems.isEmpty && failedItems.isEmpty` หรืออยู่ในช่วง cooldown พร้อมข้อความบอกเวลาที่เหลือ
-   - ใน `BootstrapController.refreshBundle()` + `RouteMetersScreen` (`bootstrap_refresh_button`):
-     - ใส่ single-flight guard + **Cooldown `30 วินาที`** พร้อม SnackBar แจ้งเตือนหากเพิ่งโหลดไป
-   - ใน Android `WorkManager` / Auto-Sync: ใส่ random initial delay `1–5s` เพื่อไม่ให้พนักงานทั้งทีมยิงพร้อมกันวินาทีเดียวตอนกลับเข้า อบต.
-3. **Web Frontend (`frontend-react`)** (`useReports.ts`, `DailyCollectionReport.tsx`)
-   - เพิ่ม cooldown / `disabled={loading}` และ debounce (`400ms`) ที่ปุ่มค้นหา/ดึงข้อมูลรายงาน (`reload`) และเพิ่มปุ่ม Export cooldown `2s` (ป้องกันเผลอเบิ้ลคลิกดาวน์โหลดไฟล์ `.xlsx` ซ้ำ)
-
----
-
-### Phase 4: Infrastructure Cost Optimization (Shared Keycloak + Postgres 16 on VPS + Cloudflare R2)
-**เป้าหมาย:** ลดค่าเช่า DB รายเดือนจาก ~$\$45$/เดือน → **\$0/เดือน** (จ่ายเฉพาะ VPS เดิม) และลด Latency จาก `50–90ms` → `< 0.5ms`
-
-1. **รวม Keycloak เป็น 1 Container (3 Realms) + Local `keycloak_db`**
-   - แทนที่จะรัน Keycloak ×3 (`~3 GB RAM`) → รัน **Keycloak 1 Container** (`wsbill-keycloak`, `-Xms512m -Xmx1280m`) สร้างแยก 3 Realms: `wsbill-site1`, `wsbill-site2`, `wsbill-site3`
-   - ย้าย `KC_DB` จาก Supabase มาที่ `keycloak_db` บน PostgreSQL 16 บน VPS → ประหยัด connection และ RAM ของ App DB 100%
-   - *(สำหรับ Staging ยังคงแยก Keycloak Staging Container หรือ Realm `staging` ตามต้องการได้ บน 8 GB RAM รับได้สบาย)*
-2. **รัน PostgreSQL 16 บน VPS (1 Container แยก 3 App DBs + `keycloak_db`)**
-   - เพิ่ม `deploy/docker-compose.postgres.yml` (เชื่อมผ่าน `db_net` `internal: true`, **ไม่เปิด port `5432` ออกภายนอก**)
-   - สร้าง Database และ Role แยกสิทธิ์ขาดจากกัน (Least Privilege — ป้องกัน Cross-Tenant):
-     - `site1_db` ← user `site1_app`
-     - `site2_db` ← user `site2_app`
-     - `site3_db` ← user `site3_app`
-     - `keycloak_db` ← user `kc_app`
-   - ตั้ง `postgresql.conf` tuning สำหรับ `8 GB VPS`: `shared_buffers=1GB`, `effective_cache_size=3GB`, `work_mem=8MB`, `max_connections=100`
-3. **Automated Encrypted Backup → Cloudflare R2 (Free Tier 10 GB / \$0 Egress)**
-   - สร้างบัญชี Cloudflare R2 (Bucket: `wsbill-pg-backups`, R2 Token สิทธิ์ `Object Read & Write` เฉพาะ bucket นี้)
-   - ตั้ง Lifecycle Rule ใน R2 ให้ลบ backup อัตโนมัติหลัง **30 วัน** (ประหยัดพื้นที่ให้อยู่ในโควต้าฟรี 10 GB ตลอดไป)
-   - เขียนสคริปต์ `deploy/scripts/backup-postgres-r2.sh` ตั้ง Cron รันทุกวัน `02:00 น.`:
-     - `pg_dump -Fc` แยกทีละ DB → บีบอัด/เข้ารหัสด้วย `openssl enc -aes-256-cbc -pbkdf2` (เก็บ encryption passphrase แยกไว้นอก R2 เช่น Password Manager/Vault) → อัปโหลดขึ้น R2 ผ่าน `rclone` / AWS CLI (`S3-compatible endpoint`) → แจ้งเตือนเข้า Slack หากสำเร็จ/ล้มเหลว
-   - เขียนสคริปต์ `deploy/scripts/restore-postgres-r2.sh` และทำ Restore Test เดือนละ 1 ครั้ง
-   - **Disk Hygiene บน VPS:** ตรวจสอบ/ตั้งขนาดรูปมิเตอร์ฝั่ง Flutter และตั้ง Retention/Cleanup สำหรับไฟล์ temp หรือ old Docker images (`docker image prune`) เพื่อรักษาพื้นที่ `100 GB NVMe`
+1. **Flutter: แก้ `429` / `408` / Partial `failed_items` & Timeout ใน `SyncEngine` (`sync_engine.dart`):**
+   * แก้ `_isClientError` (`#L610-L611`): ยกเว้น **`408`** และ **`429`** ไม่ให้เป็น permanent failure (ให้ revert เป็น `pending` + backoff)
+   * แก้ `_sanitizeDioError` (`#L615-L631`) ให้แปล `429`/`408` เป็นข้อความไทยที่ชัดเจน
+   * อ่าน header `Retry-After` (รองรับทั้งวินาทีและ HTTP-date) และใช้ `max(parsedRetryAfter, computeSyncBackoff(attempts, jitterFactor: random(-0.2..+0.2)))`
+   * รองรับ field `failed_items` (ถ้ามี) จาก `POST /tabwater/readings/sync` เพื่อ mark `failed` เฉพาะรายการที่ข้อมูลผิดจริงโดยไม่กระทบรายการอื่นใน batch
+   * ปรับ `apiDioProvider` (`bootstrap_controller.dart#L17-L18`): `connectTimeout: 8s`, `receiveTimeout: 12s` (สอดคล้องกับ server budget `<= 10s`)
+2. **Flutter: Cooldown & Empty Queue Guard (`sync_controller.dart`, `sync_queue_screen.dart`, `bootstrap_controller.dart`):**
+   * ใน `SyncController.syncNow()`: ใส่ `if (state.isSyncing) return ...` และ **Cooldown `15 วินาที`** เฉพาะหลังการกดปุ่ม `ซิงค์ตอนนี้` (ไม่บล็อกการกด retry รายตัว `retryFailedReading` เมื่อแก้ไขข้อมูลแล้ว)
+   * ใน `SyncQueueScreen`: Disable ปุ่ม `ซิงค์ตอนนี้` เมื่อ `pendingItems.isEmpty && failedItems.isEmpty` หรืออยู่ในช่วง cooldown
+   * ใน `BootstrapController`: ใส่ cooldown `30 วินาที` ทั้งใน `refreshBundle()` และ `silentRefresh()`
+   * ใน Android `WorkManager` / Auto-Sync: ใส่ random initial delay `1–5s` กระจายโหลด
+3. **Web Frontend (`frontend-react` — `useReports.ts`, `DailyCollectionReport.tsx`):**
+   * เพิ่ม **Debounce `400ms` ใน `useEffect`** (`useReports.ts#L62-L66`) พร้อม `AbortController` เมื่อเปลี่ยน `from`/`to` input (แก้ปัญหาแก้ date แล้ว API ยิงทันทีทุก keystroke) และใส่ Export cooldown `2s`
 
 ---
 
-### Phase 5: Verification, Load Test & Rollout Order
-**เกณฑ์ผ่านก่อนเปิดใช้งานจริงทั้ง 3 Sites:**
+### Phase 4: Infrastructure Cost Optimization & Environment Restructuring
+**เป้าหมาย:** ลดค่า DB จาก ~$\$45$/เดือน -> **\$0/เดือน** และปรับโครงสร้าง Site ของ VPS #1 เป็น **`staging`, `prod_site1`, `prod_site2`** (ยกเลิก `prod`)
+
+1. **ปรับ CI/CD, Caddy, Firebase และ Deploy Scripts (ยกเลิก `prod` -> `staging`, `prod_site1`, `prod_site2`):**
+   * **VPS #1 Stacks & Caddy (`deploy/caddy/Caddyfile`, `deploy/docker-compose.stack.yml`, `deploy/scripts/deploy-vps.sh`):**
+     * รองรับ `STACK_ENV` แบบ dynamic สำหรับ `staging`, `prod_site1`, `prod_site2` (และ `prod_site3` บน VPS อื่น)
+     * ไฟล์ env แยก: `deploy/.env.staging`, `deploy/.env.prod_site1`, `deploy/.env.prod_site2`
+   * **Firebase Hosting Multi-Site (`frontend-react/.firebaserc`, `frontend-react/firebase.json`):**
+     * เปลี่ยน target `prod` เดิมเป็น `prod_site1` และ `prod_site2` (คู่กับ `staging`)
+   * **GitHub Actions (`.github/workflows/deploy-backend.yml`, `deploy-web.yml`, `mobile-release.yml`):**
+     * เปลี่ยนตัวเลือก environment จาก `staging | prod` เป็น **`staging | prod_site1 | prod_site2`** (และรองรับ input site สำหรับ multi-VPS)
+2. **Shared Keycloak (1 Container, 3 Realms) + `keycloak_db`:**
+   * รัน **1 Keycloak Container** (`wsbill-keycloak`, `-Xms512m -Xmx1280m`, `KC_DB_POOL_MAX_SIZE=15`, `KC_HOSTNAME_STRICT=false`, `KC_PROXY_HEADERS=xforwarded`)
+   * **Realms บน VPS #1:** `staging`, `prod_site1`, `prod_site2` (ยกเลิก realm `water-smart-bill` / `prod` เดิม; ส่วน VPS #2+ ใช้ `prod_site1`, `prod_site2`, `prod_site3`)
+   * ปรับ `deploy/scripts/reconcile-keycloak-prod.sh` ให้รับ `--realm <staging|prod_site1|prod_site2>` และเปิด `bruteForceProtected: true`
+3. **PostgreSQL 16 บน VPS (1 Container, 4 DBs, `db_net internal: true`):**
+   * เพิ่ม `deploy/docker-compose.postgres.yml` (ไม่เปิด port `5432` ออก public)
+   * แยก Database & Least-Privilege Role ขาดจากกัน:
+     * VPS #1: `staging_db` (`staging_app`), `prod_site1_db` (`prod_site1_app`), `prod_site2_db` (`prod_site2_app`), `keycloak_db` (`kc_app`)
+     * VPS #2+: `prod_site1_db`, `prod_site2_db`, `prod_site3_db`, `keycloak_db`
+   * Tuning สำหรับ 8 GB VPS: `shared_buffers=1GB`, `effective_cache_size=3GB`, `work_mem=8MB`, `max_connections=100`
+4. **Supabase -> VPS Postgres Cutover Runbook (Zero Data Loss):**
+   * Export จาก Supabase เฉพาะ `public` schema (และ `keycloak` schema) โดยไม่เอา Supabase internal schemas (`auth`, `storage`, `realtime`): `pg_dump -Fc -n public --no-owner --no-acl`
+   * Restore ลง `prod_site1_db` / `prod_site2_db` / `keycloak_db` -> รัน `SELECT setval(...)` ตรวจ sequence -> ตรวจ row count เทียบต้นทาง -> สลับ `DATABASE_URL` ใน `.env.*` แล้ว smoke test
+5. **Automated Encrypted Backup -> Cloudflare R2 (RPO <= 6 ชั่วโมง, \$0 Cost):**
+   * Bucket `wsbill-pg-backups` พร้อม R2 Lifecycle ลบไฟล์อัตโนมัติหลัง **30 วัน** (อยู่ในโควต้าฟรี 10 GB)
+   * ตั้ง Cron **`02:00`, `12:30`, `18:30`** วันละ 3 รอบ (ลด RPO จาก 24 ชม. เหลือ ~6 ชม.):
+     * `pg_dump -Fc` ครบทั้ง **3 App DBs + `keycloak_db`**
+     * ตรวจขนาดไฟล์ > 0 และรัน `pg_restore --list` ยืนยันความสมบูรณ์ก่อนเข้ารหัส
+     * เข้ารหัสด้วย `openssl enc -aes-256-cbc -pbkdf2 -iter 100000` + สร้าง `.sha256` (เก็บ passphrase ทั้งใน VPS `chmod 600` และ **สำรองไว้ใน Password Manager นอก VPS**)
+     * อัปโหลดขึ้น R2 และแจ้งเตือน Slack
+
+---
+
+### Phase 5: Verification, Load Test & Restore Drill (รันหลังย้ายและปรับแก้ทั้งหมดเสร็จสิ้น)
+**เงื่อนไข:** **รัน Phase 5 หลังจาก Phase 1–4 และ Cutover เสร็จสมบูรณ์แล้วเท่านั้น**
+
 1. **Automated Unit & Integration Tests:**
-   - `cd backend-go && go test -race -v ./...` (ทดสอบ DB batch sync, wait queue semaphore `503 + Retry-After`, Redis cache hit/miss/invalidation, rate limiter `429`)
-   - `cd mobile-flutter/app && flutter analyze && flutter test` (ทดสอบ `429`/`503` retry backoff + jitter, cooldown ปุ่ม Sync & Bootstrap)
-   - `cd frontend-react && npm test && npm run build`
-2. **Load & Chaos Test บน Staging (`k6`):**
-   - ยิง `POST /api/v1/tabwater/readings` และ `POST /api/v1/tabwater/readings/sync` ที่ **50 RPS ต่อ site (150 RPS รวม)** นาน 5 นาที → ยืนยันว่า 0 dropped readings,ไม่มี PostgreSQL panic/OOM, response เวลาคิวแน่นคืน `503`/`429` อย่างสุภาพและมือถือ retry สำเร็จครบ 100%
+   * `cd backend-go && go test -race -v ./...` (ทดสอบ Savepoint batch sync, `23505` idempotency, `org_id` isolation, wait queue `3s -> 503 + Retry-After`, rate limiter `429`, CORS, `<= 10s` timeout)
+   * `cd mobile-flutter/app && flutter analyze && flutter test` (ทดสอบ `429`/`408`/`503` retry + `Retry-After` + jitter, partial `failed_items`, cooldown ปุ่ม Sync & Bootstrap)
+   * `cd frontend-react && npm test && npm run build`
+2. **Load & Chaos Test ด้วย `k6` (บน `staging` หรือ synthetic test org เท่านั้น — ห้ามยิงลงข้อมูลจริง):**
+   * **Scenario 1 — Realistic Peak:** จำลอง 20–30 concurrent field readers sync batches + 5–10 web cashiers/admins ดูรายงาน & รับชำระพร้อมกัน -> ตรวจว่า response time อยู่ใน budget `<= 10s` และ 0 dropped readings
+   * **Scenario 2 — Stress / Queue & Rate-Limit Chaos (150 RPS):** ยิง spike เกิน limit เพื่อยืนยันว่า Rate Limiter คืน `429`, Wait Queue คืน `503 + Retry-After` ภายใน `<= 3s`, ไม่มี Postgres OOM/panic, และมือถือ auto-retry สำเร็จครบ 100%
 3. **Backup & Restore Drill:**
-   - รัน `backup-postgres-r2.sh` → ดาวน์โหลดจาก R2 ลง DB ทดสอบ → verify ข้อมูลครบ 100% ก่อนย้าย traffic จริงจาก Supabase มา Postgres บน VPS
+   * รัน `backup-postgres-r2.sh` -> ดาวน์โหลดไฟล์จาก R2 -> ถอดรหัส & `pg_restore` ลง `staging_db` ทดสอบ -> ยืนยันข้อมูลและ Keycloak login ใช้งานได้ครบ 100%
 
 ---
 
-## 4. ลำดับการลงมือทำที่แนะนำ (Step-by-Step Priority)
+## 5. ลำดับการลงมือทำ (Execution Order)
 
-1. **Sprint 1 (Code Stability — ทำได้ทันทีไม่ต้องเปลี่ยน Infra):** Phase 1 (`store.go` fix + `pgxpool` + Wait Queue) + Phase 3 (`SyncEngine` `429` retry + Mobile Cooldown)
-2. **Sprint 2 (Redis Cache & Anti-Bot):** Phase 2 (Redis `~cache:*` ACL + `singleflight` + `RateLimiter`)
-3. **Sprint 3 (Cost & Infra Migration — ลดงบเหลือ \$0 เพิ่ม):** Phase 4 (Postgres 16 VPS + Cloudflare R2 Backup + Shared Keycloak 3 Realms) + Phase 5 (`k6` Load Test & Restore Drill)
+1. **Sprint 1 (Code Stability & Timeout <= 10s):** Phase 1 (`store.go` IDOR + Savepoint batch + Full-scan 6 จุด + Indexes `000009` + `pgxpool` + Wait Queue `3s/6s`) + Phase 3 (`SyncEngine` `429`/`408` retry + `receiveTimeout: 12s` + Cooldown + Web `useReports` debounce)
+2. **Sprint 2 (Cache, Rate Limiter & CORS):** Phase 2 (`singleflight` + Cache invalidation + Rate Limiter proxy-aware + `CORS_ALLOWED_ORIGINS`)
+3. **Sprint 3 (Infra Migration & Environment Split):** Phase 4 (ยกเลิก `prod` เปลี่ยนเป็น `staging`, `prod_site1`, `prod_site2` + Postgres 16 VPS + Shared Keycloak 3 Realms + Supabase Cutover + Cloudflare R2 3×/day Backup)
+4. **Sprint 4 (Final Sign-off — หลังย้ายทั้งหมดเสร็จ):** Phase 5 (Full Test Suites + `k6` Realistic & 150 RPS Chaos Test + Backup/Restore Drill)
