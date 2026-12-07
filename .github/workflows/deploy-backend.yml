@@ -119,8 +119,74 @@ jobs:
         if: always()
         run: rm -f ~/.ssh/vps_deploy_key
 
+  post-deploy-smoke:
+    needs: [deploy-vps]
+    if: ${{ needs.deploy-vps.result == 'success' && (github.event.inputs.target_env || 'staging') == 'staging' }}
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 10
+    outputs:
+      smoke_summary: ${{ steps.smoke.outputs.summary }}
+      duration: ${{ steps.smoke.outputs.duration }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Record smoke start time
+        run: echo "START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Ensure Staging QA accounts in Keycloak, DB & /opt JSON (idempotent)
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
+          QA_AUTOMATE_PASSWORD: ${{ secrets.STAGING_TEST_PASSWORD }}
+        run: |
+          if [[ -z "$VPS_SSH_KEY" || -z "$VPS_HOST" || -z "$QA_AUTOMATE_PASSWORD" ]]; then
+            echo "[INFO] Skipping VPS QA seed step (missing VPS_SSH_KEY, VPS_HOST, or STAGING_TEST_PASSWORD)."
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_smoke_key
+          chmod 600 ~/.ssh/vps_smoke_key
+          ssh -i ~/.ssh/vps_smoke_key -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+            "${VPS_USER}@${VPS_HOST}" \
+            "cd /opt/water-smart-bill && QA_AUTOMATE_PASSWORD=$(printf '%q' "$QA_AUTOMATE_PASSWORD") bash deploy/scripts/seed-staging-qa-accounts.sh"
+
+      - name: Clean up smoke SSH key
+        if: always()
+        run: rm -f ~/.ssh/vps_smoke_key
+
+      - name: Run Staging Post-Deployment Smoke Test
+        id: smoke
+        env:
+          API_BASE_URL: https://staging.api.wsbill.tech
+          KEYCLOAK_PUBLIC_URL: https://staging.auth.wsbill.tech
+          STAGING_TEST_USERNAME: ${{ secrets.STAGING_TEST_USERNAME || 'qa_automate_admin' }}
+          STAGING_TEST_PASSWORD: ${{ secrets.STAGING_TEST_PASSWORD }}
+          KEYCLOAK_ADMIN: ${{ secrets.KEYCLOAK_ADMIN }}
+          KEYCLOAK_ADMIN_PASSWORD: ${{ secrets.KEYCLOAK_ADMIN_PASSWORD }}
+          SMOKE_SUMMARY_FILE: /tmp/backend-smoke-summary.txt
+        run: |
+          chmod +x deploy/scripts/smoke-test-server.sh
+          set +e
+          ./deploy/scripts/smoke-test-server.sh
+          RC=$?
+          set -e
+          ELAPSED=$(( $(date +%s) - ${START_EPOCH:-$(date +%s)} ))
+          if (( ELAPSED >= 60 )); then
+            DUR="$((ELAPSED / 60))m $((ELAPSED % 60))s"
+          else
+            DUR="${ELAPSED}s"
+          fi
+          SUMMARY="$(cat /tmp/backend-smoke-summary.txt 2>/dev/null || echo 'Staging backend smoke test completed')"
+          echo "duration=${DUR}" >> "$GITHUB_OUTPUT"
+          echo "summary=${SUMMARY}" >> "$GITHUB_OUTPUT"
+          exit "$RC"
+
   notify-slack:
-    needs: [test-and-build, deploy-vps]
+    needs: [test-and-build, deploy-vps, post-deploy-smoke]
     if: always()
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.target_env || 'staging' }}
@@ -132,8 +198,12 @@ jobs:
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           SLACK_ALERT_WEBHOOK_URL: ${{ secrets.SLACK_ALERT_WEBHOOK_URL }}
+          TARGET_ENV: ${{ github.event.inputs.target_env || 'staging' }}
           BUILD_RESULT: ${{ needs.test-and-build.result }}
           DEPLOY_RESULT: ${{ needs.deploy-vps.result }}
+          SMOKE_RESULT: ${{ needs.post-deploy-smoke.result }}
+          SMOKE_SUMMARY: ${{ needs.post-deploy-smoke.outputs.smoke_summary }}
+          DURATION: ${{ needs.post-deploy-smoke.outputs.duration || 'N/A' }}
           IMAGE_TAG: ${{ github.event.inputs.image_tag || needs.test-and-build.outputs.image_tag || 'latest' }}
           SERVICE_NAME: water-smart-bill-backend
           ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod') && 'PRODUCTION' || 'STAGING' }}
@@ -147,15 +217,34 @@ jobs:
           TRIGGERED_BY: ${{ github.actor }}
         run: |
           chmod +x deploy/scripts/notify-slack.sh
-          if [[ "$DEPLOY_RESULT" == "success" && ( "$BUILD_RESULT" == "success" || "$BUILD_RESULT" == "skipped" ) ]]; then
-            ./deploy/scripts/notify-slack.sh --type backend --status success
-          else
-            if [[ "$BUILD_RESULT" != "success" && "$BUILD_RESULT" != "skipped" ]]; then
-              export FAILED_STAGE="Go Unit Tests / Docker Image Build (${BUILD_RESULT})"
-              export ERROR_SUMMARY="Backend test-and-build job ended with status: ${BUILD_RESULT}. Inspect workflow logs."
+          if [[ "$TARGET_ENV" == "staging" ]]; then
+            export ARTIFACTS_NOTE="Backend Deploy + Staging Smoke Test (Image: ${IMAGE_TAG})"
+            if [[ "$DEPLOY_RESULT" == "success" && "$SMOKE_RESULT" == "success" && ( "$BUILD_RESULT" == "success" || "$BUILD_RESULT" == "skipped" ) ]]; then
+              ./deploy/scripts/notify-slack.sh --type smoke --status success
             else
-              export FAILED_STAGE="Hostinger VPS Deploy / Health Check (${DEPLOY_RESULT})"
-              export ERROR_SUMMARY="VPS deployment or healthz check failed (${DEPLOY_RESULT}). Inspect deploy-vps logs."
+              if [[ "$BUILD_RESULT" != "success" && "$BUILD_RESULT" != "skipped" ]]; then
+                export FAILED_STAGE="Go Unit Tests / Docker Image Build (${BUILD_RESULT})"
+                export ERROR_SUMMARY="Backend test-and-build job ended with status: ${BUILD_RESULT}. Inspect workflow logs."
+              elif [[ "$DEPLOY_RESULT" != "success" ]]; then
+                export FAILED_STAGE="Hostinger VPS Deploy / Health Check (${DEPLOY_RESULT})"
+                export ERROR_SUMMARY="VPS deployment or healthz check failed (${DEPLOY_RESULT}). Inspect deploy-vps logs."
+              else
+                export FAILED_STAGE="Staging Post-Deploy Smoke Test (${SMOKE_RESULT})"
+                export ERROR_SUMMARY="${SMOKE_SUMMARY:-Staging smoke test failed. Inspect post-deploy-smoke logs.}"
+              fi
+              ./deploy/scripts/notify-slack.sh --type smoke --status failed
             fi
-            ./deploy/scripts/notify-slack.sh --type backend --status failed
+          else
+            if [[ "$DEPLOY_RESULT" == "success" && ( "$BUILD_RESULT" == "success" || "$BUILD_RESULT" == "skipped" ) ]]; then
+              ./deploy/scripts/notify-slack.sh --type backend --status success
+            else
+              if [[ "$BUILD_RESULT" != "success" && "$BUILD_RESULT" != "skipped" ]]; then
+                export FAILED_STAGE="Go Unit Tests / Docker Image Build (${BUILD_RESULT})"
+                export ERROR_SUMMARY="Backend test-and-build job ended with status: ${BUILD_RESULT}. Inspect workflow logs."
+              else
+                export FAILED_STAGE="Hostinger VPS Deploy / Health Check (${DEPLOY_RESULT})"
+                export ERROR_SUMMARY="VPS deployment or healthz check failed (${DEPLOY_RESULT}). Inspect deploy-vps logs."
+              fi
+              ./deploy/scripts/notify-slack.sh --type backend --status failed
+            fi
           fi
