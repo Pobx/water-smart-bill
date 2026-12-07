@@ -226,7 +226,11 @@ CROSS JOIN ctx
 ON CONFLICT (username) DO NOTHING;
 EOSQL
 )
-  if command -v psql >/dev/null 2>&1; then
+  if [[ "$DB_URL" == *"@wsbill-postgres:"* || "$DB_URL" == *"@wsbill-postgres/"* ]] && command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -qx 'wsbill-postgres'; then
+    LOCAL_DB_URL="${DB_URL/@wsbill-postgres:/@127.0.0.1:}"
+    LOCAL_DB_URL="${LOCAL_DB_URL/@wsbill-postgres\//@127.0.0.1\/}"
+    printf '%s\n' "$SQL_PAYLOAD" | docker exec -i wsbill-postgres psql "$LOCAL_DB_URL" -v ON_ERROR_STOP=1 >/dev/null
+  elif command -v psql >/dev/null 2>&1; then
     printf '%s\n' "$SQL_PAYLOAD" | psql "$DB_URL" -v ON_ERROR_STOP=1 >/dev/null
   else
     printf '%s\n' "$SQL_PAYLOAD" | docker run --rm -i postgres:16-alpine psql "$DB_URL" -v ON_ERROR_STOP=1 >/dev/null
