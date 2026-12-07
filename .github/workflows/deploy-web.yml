@@ -98,13 +98,99 @@ jobs:
         if: always()
         run: rm -f /tmp/firebase-hosting-sa.json
 
-      - name: Notify Slack (Success / Failed)
+  post-deploy-e2e:
+    needs: [build-and-deploy]
+    if: ${{ needs.build-and-deploy.result == 'success' && (github.event.inputs.target_env || 'staging') == 'staging' }}
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 15
+    outputs:
+      smoke_summary: ${{ steps.e2e.outputs.summary }}
+      duration: ${{ steps.e2e.outputs.duration }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Record post-deploy E2E start time
+        run: echo "START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Run Staging Smoke Test (API + Web Hosting)
+        env:
+          API_BASE_URL: https://staging.api.wsbill.tech
+          WEB_BASE_URL: https://staging.wsbill.tech
+          KEYCLOAK_PUBLIC_URL: https://staging.auth.wsbill.tech
+          STAGING_TEST_USERNAME: ${{ secrets.STAGING_TEST_USERNAME || 'qa_automate_admin' }}
+          STAGING_TEST_PASSWORD: ${{ secrets.STAGING_TEST_PASSWORD }}
+          KEYCLOAK_ADMIN: ${{ secrets.KEYCLOAK_ADMIN }}
+          KEYCLOAK_ADMIN_PASSWORD: ${{ secrets.KEYCLOAK_ADMIN_PASSWORD }}
+          SMOKE_SUMMARY_FILE: /tmp/web-smoke-summary.txt
+        run: |
+          chmod +x deploy/scripts/smoke-test-server.sh
+          ./deploy/scripts/smoke-test-server.sh
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright & Chromium
+        run: |
+          python3 -m pip install --upgrade pip playwright
+          python3 -m playwright install --with-deps chromium
+
+      - name: Run Playwright E2E Suite against Staging Web
+        id: e2e
+        env:
+          E2E_BASE_URL: https://staging.wsbill.tech
+          E2E_OUT_DIR: e2e-artifacts
+          STAGING_TEST_PASSWORD: ${{ secrets.STAGING_TEST_PASSWORD }}
+        run: |
+          set +e
+          python3 frontend-react/e2e/full_e2e_suite.py
+          RC=$?
+          set -e
+          ELAPSED=$(( $(date +%s) - ${START_EPOCH:-$(date +%s)} ))
+          if (( ELAPSED >= 60 )); then
+            DUR="$((ELAPSED / 60))m $((ELAPSED % 60))s"
+          else
+            DUR="${ELAPSED}s"
+          fi
+          SMOKE_LINE="$(cat /tmp/web-smoke-summary.txt 2>/dev/null || echo 'Smoke OK')"
+          E2E_LINE="Playwright exit=${RC}"
+          if [[ -f e2e-artifacts/e2e_report.json ]]; then
+            E2E_LINE=$(jq -r '"Playwright: \(.passed)/\(.total) PASSED (failed=\(.failed), page_errors=\(.page_errors | length))"' e2e-artifacts/e2e_report.json)
+          fi
+          echo "duration=${DUR}" >> "$GITHUB_OUTPUT"
+          echo "summary=${SMOKE_LINE} | ${E2E_LINE}" >> "$GITHUB_OUTPUT"
+          exit "$RC"
+
+      - name: Upload Playwright E2E artifacts (screenshots, videos, report)
         if: always()
-        working-directory: .
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-web-e2e-artifacts-${{ github.run_number }}
+          path: e2e-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+  notify-slack:
+    needs: [build-and-deploy, post-deploy-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.target_env || 'staging' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Notify Slack (Success / Failed)
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           SLACK_ALERT_WEBHOOK_URL: ${{ secrets.SLACK_ALERT_WEBHOOK_URL }}
-          JOB_STATUS: ${{ job.status }}
+          TARGET_ENV: ${{ github.event.inputs.target_env || 'staging' }}
+          DEPLOY_RESULT: ${{ needs.build-and-deploy.result }}
+          E2E_RESULT: ${{ needs.post-deploy-e2e.result }}
+          SMOKE_SUMMARY: ${{ needs.post-deploy-e2e.outputs.smoke_summary }}
+          DURATION: ${{ needs.post-deploy-e2e.outputs.duration || 'N/A' }}
           SERVICE_NAME: water-smart-bill-web
           ENVIRONMENT: ${{ (github.event.inputs.target_env == 'prod') && 'PRODUCTION' || 'STAGING' }}
           BRANCH: ${{ github.ref_name }}
@@ -116,16 +202,26 @@ jobs:
           TRIGGERED_BY: ${{ github.actor }}
         run: |
           chmod +x deploy/scripts/notify-slack.sh
-          ELAPSED=$(( $(date +%s) - ${START_EPOCH:-$(date +%s)} ))
-          if (( ELAPSED >= 60 )); then
-            export DURATION="$((ELAPSED / 60))m $((ELAPSED % 60))s"
+          if [[ "$TARGET_ENV" == "staging" ]]; then
+            export ARTIFACTS_NOTE="Screenshots & WebM videos uploaded to GitHub Actions Artifacts (14 days retention)"
+            if [[ "$DEPLOY_RESULT" == "success" && "$E2E_RESULT" == "success" ]]; then
+              ./deploy/scripts/notify-slack.sh --type smoke --status success
+            else
+              if [[ "$DEPLOY_RESULT" != "success" ]]; then
+                export FAILED_STAGE="Vitest / Vite Build / Firebase Hosting Deploy (${DEPLOY_RESULT})"
+                export ERROR_SUMMARY="Web build-and-deploy job ended with status: ${DEPLOY_RESULT}. Check Build Logs."
+              else
+                export FAILED_STAGE="Staging Post-Deploy Smoke / Playwright E2E (${E2E_RESULT})"
+                export ERROR_SUMMARY="${SMOKE_SUMMARY:-Staging web smoke or Playwright E2E failed. Check artifacts and logs.}"
+              fi
+              ./deploy/scripts/notify-slack.sh --type smoke --status failed
+            fi
           else
-            export DURATION="${ELAPSED}s"
-          fi
-          if [[ "$JOB_STATUS" == "success" ]]; then
-            ./deploy/scripts/notify-slack.sh --type web --status success
-          else
-            export FAILED_STAGE="Vitest / Vite Build / Firebase Hosting Deploy"
-            export ERROR_SUMMARY="Web build-and-deploy job ended with status: ${JOB_STATUS}. Check Build Logs for details."
-            ./deploy/scripts/notify-slack.sh --type web --status failed
+            if [[ "$DEPLOY_RESULT" == "success" ]]; then
+              ./deploy/scripts/notify-slack.sh --type web --status success
+            else
+              export FAILED_STAGE="Vitest / Vite Build / Firebase Hosting Deploy"
+              export ERROR_SUMMARY="Web build-and-deploy job ended with status: ${DEPLOY_RESULT}. Check Build Logs for details."
+              ./deploy/scripts/notify-slack.sh --type web --status failed
+            fi
           fi
