@@ -224,12 +224,16 @@ func TestCacheInvalidation_UpdateRateConfigAndCreateDebtNotice(t *testing.T) {
 		t.Fatalf("expected UpdateRateConfig to invalidate org:1:info cache (getOrgCalls=2), got %d", repo.getOrgCalls)
 	}
 
-	// Record an unpaid invoice so we can create a debt notice
+	// Record an unpaid invoice in a new active period so we can create a debt notice
+	pDebt, err := repo.CreatePeriod(ctx, 1, application.CreateInvoicePeriodCommand{PeriodName: "12/2569"})
+	if err != nil {
+		t.Fatalf("create period: %v", err)
+	}
 	inv, err := svc.RecordMeterReading(ctx, claims, application.RecordMeterReadingCommand{
 		ClientReadingID: "debt-cache-test-1",
 		InvoiceNo:       "INV-DEBT-1",
 		MeterID:         1,
-		PeriodID:        1,
+		PeriodID:        pDebt.ID,
 		CurrentMeter:    140,
 	})
 	if err != nil {

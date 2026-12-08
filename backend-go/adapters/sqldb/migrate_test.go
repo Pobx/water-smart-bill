@@ -43,6 +43,7 @@ func TestActualMigrationFilesIntegrity(t *testing.T) {
 		"000008_add_org_qr_and_soft_delete.up.sql",
 		"000009_performance_indexes.up.sql",
 		"000010_fix_rate_tier_constraint_sequences_and_indexes.up.sql",
+		"000011_multi_tab_concurrency_and_optimistic_locking.up.sql",
 	}
 	if len(ups) != len(expectedUp) {
 		t.Fatalf("expected %d up migrations, got %d: %v", len(expectedUp), len(ups), ups)

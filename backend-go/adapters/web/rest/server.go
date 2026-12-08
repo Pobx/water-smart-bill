@@ -272,6 +272,7 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 	api.POST("/tabwater/ocr/meter-read", restHandler.ParseMeterOCR, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.GET("/tabwater/readings", restHandler.ListReadings, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.POST("/tabwater/readings", restHandler.RecordMeterReading, RequireRoles(rolesStaffOrAdmin), stdTimeout)
+	api.PUT("/tabwater/readings/:id", restHandler.UpdateMeterReading, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.POST("/tabwater/readings/photo", restHandler.UploadMeterReadingPhoto, RequireRoles(rolesStaffOrAdmin), stdTimeout)
 	api.POST("/tabwater/readings/sync", restHandler.SyncOfflineReadings, append([]echo.MiddlewareFunc{RequireRoles(rolesStaffOrAdmin)}, heavyWriteChain...)...)
 	api.GET("/tabwater/invoices", restHandler.ListInvoices, stdTimeout)

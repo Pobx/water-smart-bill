@@ -142,7 +142,7 @@ SELECT o.id, o.org_code, o.org_name, COALESCE(o.org_address, ''),
        COALESCE(o.cutmeter_count, 3), COALESCE(o.overdue_threshold, 2), COALESCE(o.vat, 7.0)::float8,
        COALESCE(o.qr_payment_mode, 'none'), COALESCE(o.qr_biller_id, ''),
        COALESCE(o.qr_promptpay_id, ''), COALESCE(o.qr_merchant_name, ''),
-       COALESCE(o.payment_due_days, 15)
+       COALESCE(o.payment_due_days, 15), COALESCE(o.version, 1)
 FROM organizations o
 LEFT JOIN tambons t ON t.id = o.org_tambon_id_fk
 LEFT JOIN districts d ON d.id = o.org_district_id_fk
@@ -161,7 +161,7 @@ LIMIT 1
 		&org.Zipcode, &org.Phone, &org.DeptName,
 		&org.HeadName, &org.FinHeadName, &org.TwHeadName,
 		&org.LogoImg, &org.MeterPrefix, &org.CutMeterThreshold, &org.OverdueThreshold, &org.VatRate,
-		&org.QrPaymentMode, &org.QrBillerID, &org.QrPromptpayID, &org.QrMerchantName, &org.PaymentDueDays,
+		&org.QrPaymentMode, &org.QrBillerID, &org.QrPromptpayID, &org.QrMerchantName, &org.PaymentDueDays, &org.Version,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.Organization{}, application.ErrNotFound
@@ -201,10 +201,12 @@ SET org_code = $2,
     org_province_id_fk = CASE WHEN $20::bigint > 0 THEN $20::bigint ELSE org_province_id_fk END,
     org_zipcode = COALESCE(NULLIF($21, ''), org_zipcode),
     overdue_threshold = CASE WHEN $22::int > 0 THEN $22::int ELSE overdue_threshold END,
+    version = version + 1,
     updated_at = NOW()
 WHERE id = $1 AND deleted_at IS NULL
+  AND ($23::bigint IS NULL OR version = $23)
 `
-	_, err := s.db.Exec(ctx, q,
+	tag, err := s.db.Exec(ctx, q,
 		orgID, strings.TrimSpace(cmd.Code), strings.TrimSpace(cmd.Name),
 		strings.TrimSpace(cmd.Address), strings.TrimSpace(cmd.Phone),
 		strings.TrimSpace(cmd.DeptName), strings.TrimSpace(cmd.HeadName),
@@ -215,9 +217,22 @@ WHERE id = $1 AND deleted_at IS NULL
 		strings.TrimSpace(cmd.QrMerchantName), dueDays,
 		cmd.TambonID, cmd.DistrictID, cmd.ProvinceID,
 		strings.TrimSpace(cmd.Zipcode), cmd.OverdueThreshold,
+		cmd.Version,
 	)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return application.Organization{}, fmt.Errorf("%w: organization code already exists", application.ErrConflict)
+		}
 		return application.Organization{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		if cmd.Version != nil {
+			var exists bool
+			if checkErr := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM organizations WHERE id = $1 AND deleted_at IS NULL)`, orgID).Scan(&exists); checkErr == nil && exists {
+				return application.Organization{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+			}
+		}
+		return application.Organization{}, application.ErrNotFound
 	}
 	return s.GetOrganization(ctx, &orgID)
 }
@@ -362,6 +377,9 @@ RETURNING id, org_id, zone_id, subzone_name, status
 		return nil
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			return application.Zone{}, fmt.Errorf("%w: zone name already exists", application.ErrConflict)
+		}
 		return application.Zone{}, err
 	}
 	return z, nil
@@ -433,6 +451,9 @@ RETURNING id
 		zoneID, subzoneID, tambonCode, strings.TrimSpace(cmd.Phone), strings.TrimSpace(cmd.LineUserID), strings.TrimSpace(cmd.ImageURL),
 	).Scan(&id)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return application.HomeownerUser{}, fmt.Errorf("%w: homeowner username already exists", application.ErrConflict)
+		}
 		return application.HomeownerUser{}, err
 	}
 	return s.getHomeownerByID(ctx, &orgID, id)
@@ -482,7 +503,8 @@ func (s *Store) UpdateHomeownerAvatar(ctx context.Context, orgID *int64, userID 
 func (s *Store) GetActiveRateConfig(ctx context.Context, orgID *int64) (application.MeterRateConfig, error) {
 	const qCfg = `
 SELECT rc.id, rc.org_id, rc.meter_type_id_fk, COALESCE(mt.meter_type_name, 'ประปาครัวเรือน'),
-       COALESCE(pt.name, 'progressive'), COALESCE(mt.reserve_fee, 10)::float8, COALESCE(rc.vat, 7)::float8
+       COALESCE(pt.name, 'progressive'), COALESCE(mt.reserve_fee, 10)::float8, COALESCE(rc.vat, 7)::float8,
+       COALESCE(rc.version, 1)
 FROM tw_meter_type_rate_configs rc
 LEFT JOIN tw_meter_types mt ON mt.id = rc.meter_type_id_fk
 LEFT JOIN tw_pricing_types pt ON pt.id = rc.pricing_type_id
@@ -494,7 +516,7 @@ LIMIT 1
 `
 	var rc application.MeterRateConfig
 	err := s.db.QueryRow(ctx, qCfg, orgID).Scan(
-		&rc.ID, &rc.OrgID, &rc.MeterTypeID, &rc.MeterTypeName, &rc.PricingType, &rc.ReserveFee, &rc.VatPercent,
+		&rc.ID, &rc.OrgID, &rc.MeterTypeID, &rc.MeterTypeName, &rc.PricingType, &rc.ReserveFee, &rc.VatPercent, &rc.Version,
 	)
 	if err != nil {
 		return application.MeterRateConfig{}, err
@@ -528,10 +550,20 @@ func (s *Store) SaveRateConfig(ctx context.Context, orgID int64, cmd application
 		return application.MeterRateConfig{}, err
 	}
 	err = s.withOrgTx(ctx, &orgID, func(tx pgx.Tx) error {
+		var curVersion int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(version, 1) FROM tw_meter_type_rate_configs WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`, rc.ID, orgID).Scan(&curVersion); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return application.ErrNotFound
+			}
+			return err
+		}
+		if cmd.Version != nil && curVersion != *cmd.Version {
+			return fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+		}
 		if _, err := tx.Exec(ctx, `UPDATE tw_meter_types SET reserve_fee = $2, meter_type_name = COALESCE(NULLIF($3, ''), meter_type_name), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, rc.MeterTypeID, cmd.ReserveFee, strings.TrimSpace(cmd.MeterTypeName)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE tw_meter_type_rate_configs SET vat = $2, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, rc.ID, cmd.VatPercent); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tw_meter_type_rate_configs SET vat = $2, version = version + 1, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, rc.ID, cmd.VatPercent); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE organizations SET vat = $2, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, orgID, cmd.VatPercent); err != nil {
@@ -545,6 +577,9 @@ func (s *Store) SaveRateConfig(ctx context.Context, orgID int64, cmd application
 INSERT INTO tw_meter_type_rate_tiers (meter_type_rate_config_id, tier_order, min_units, max_units, rate_per_unit, comment)
 VALUES ($1, $2, $3, $4, $5, $6)
 `, rc.ID, t.TierOrder, t.MinUnits, t.MaxUnits, t.RatePerUnit, t.Comment); err != nil {
+				if isUniqueViolation(err) {
+					return fmt.Errorf("%w: concurrent rate tier update conflict", application.ErrConflict)
+				}
 				return err
 			}
 		}
@@ -584,10 +619,20 @@ WHERE rc.id = $1 AND ($2::bigint IS NULL OR rc.org_id = $2) AND rc.deleted_at IS
 	}
 
 	err := s.withOrgTx(ctx, &foundOrgID, func(tx pgx.Tx) error {
+		var curVersion int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(version, 1) FROM tw_meter_type_rate_configs WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`, foundID, foundOrgID).Scan(&curVersion); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return application.ErrNotFound
+			}
+			return err
+		}
+		if cmd.Version != nil && curVersion != *cmd.Version {
+			return fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+		}
 		if _, err := tx.Exec(ctx, `UPDATE tw_meter_types SET reserve_fee = $2, meter_type_name = COALESCE(NULLIF($3, ''), meter_type_name), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, meterTypeID, cmd.ReserveFee, strings.TrimSpace(cmd.MeterTypeName)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE tw_meter_type_rate_configs SET vat = $2, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, foundID, cmd.VatPercent); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tw_meter_type_rate_configs SET vat = $2, version = version + 1, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, foundID, cmd.VatPercent); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE organizations SET vat = $2, updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, foundOrgID, cmd.VatPercent); err != nil {
@@ -601,6 +646,9 @@ WHERE rc.id = $1 AND ($2::bigint IS NULL OR rc.org_id = $2) AND rc.deleted_at IS
 INSERT INTO tw_meter_type_rate_tiers (meter_type_rate_config_id, tier_order, min_units, max_units, rate_per_unit, comment)
 VALUES ($1, $2, $3, $4, $5, $6)
 `, foundID, t.TierOrder, t.MinUnits, t.MaxUnits, t.RatePerUnit, t.Comment); err != nil {
+				if isUniqueViolation(err) {
+					return fmt.Errorf("%w: concurrent rate tier update conflict", application.ErrConflict)
+				}
 				return err
 			}
 		}
@@ -645,6 +693,9 @@ RETURNING id, org_id, inv_p_name, startdate::text, enddate::text, status
 	var p application.InvoicePeriod
 	err := s.db.QueryRow(ctx, q, orgID, strings.TrimSpace(cmd.PeriodName), strings.TrimSpace(cmd.StartDate), strings.TrimSpace(cmd.EndDate)).
 		Scan(&p.ID, &p.OrgID, &p.PeriodName, &p.StartDate, &p.EndDate, &p.Status)
+	if err != nil && isUniqueViolation(err) {
+		return application.InvoicePeriod{}, fmt.Errorf("%w: billing period already exists", application.ErrConflict)
+	}
 	return p, err
 }
 
@@ -717,6 +768,9 @@ RETURNING meter_id
 		zoneID, subID, meterTypeID, int(math.Round(cmd.InitialReading)),
 	).Scan(&meterID)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return application.WaterMeter{}, fmt.Errorf("%w: meter number already exists", application.ErrConflict)
+		}
 		return application.WaterMeter{}, err
 	}
 	return s.getMeterByID(ctx, &orgID, meterID)
@@ -769,7 +823,7 @@ SELECT inv.id, inv.inv_no, COALESCE(inv.client_reading_id, ''), inv.org_id, COAL
        inv.paid::float8, inv.reserve_meter::float8, inv.vat::float8, inv.totalpaid::float8,
        inv.reading_photo_url, inv.ocr_text, inv.ocr_confidence::float8, inv.status,
        COALESCE(inv.payment_method, ''), COALESCE(inv.receipt_no, ''), COALESCE(inv.paid_at::text, ''), COALESCE(inv.cashier_id, 0),
-       inv.recorded_at::text
+       inv.recorded_at::text, COALESCE(inv.version, 1)
 FROM tw_invoice inv
 LEFT JOIN organizations o ON o.id = inv.org_id
 LEFT JOIN tw_meter_infos m ON m.meter_id = inv.meter_id_fk
@@ -787,7 +841,7 @@ func scanInvoiceRow(row pgx.Row) (application.WaterInvoice, error) {
 		&inv.Paid, &inv.ReserveMeter, &inv.Vat, &inv.TotalPaid,
 		&inv.ReadingPhotoURL, &inv.OCRText, &inv.OCRConfidence, &inv.Status,
 		&inv.PaymentMethod, &inv.ReceiptNo, &inv.PaidAt, &inv.CashierID,
-		&inv.RecordedAt,
+		&inv.RecordedAt, &inv.Version,
 	)
 	return inv, err
 }
@@ -824,6 +878,14 @@ func isUniqueClientReadingViolation(err error) bool {
 		return false
 	}
 	return strings.Contains(strings.ToLower(pgErr.ConstraintName), "client_reading_id")
+}
+
+func isUniquePeriodReadingViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(pgErr.ConstraintName), "uq_tw_invoice_active_org_meter_period")
 }
 
 func isUniqueViolation(err error) bool {
@@ -920,6 +982,9 @@ SELECT id FROM ins
 			_ = tx.Rollback(ctx)
 			return s.getInvoiceByClientReadingID(ctx, s.db, orgID, clientID)
 		}
+		if isUniquePeriodReadingViolation(err) {
+			return application.WaterInvoice{}, fmt.Errorf("%w: meter reading already recorded for this period", application.ErrConflict)
+		}
 		if isUniqueViolation(err) {
 			return application.WaterInvoice{}, fmt.Errorf("%w: duplicate invoice number", application.ErrConflict)
 		}
@@ -934,6 +999,105 @@ SELECT id FROM ins
 		return application.WaterInvoice{}, err
 	}
 	return inv, nil
+}
+
+func (s *Store) UpdateMeterReading(ctx context.Context, orgID *int64, invoiceID int64, cmd application.UpdateMeterReadingCommand) (application.WaterInvoice, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return application.WaterInvoice{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := setOrgContext(ctx, tx, orgID); err != nil {
+		return application.WaterInvoice{}, err
+	}
+
+	var invOrgID, meterID, periodID, curVersion int64
+	var lastMeter float64
+	var status string
+	err = tx.QueryRow(ctx, `
+SELECT org_id, meter_id_fk, inv_period_id_fk, lastmeter::float8, status, COALESCE(version, 1)
+FROM tw_invoice
+WHERE id = $1 AND ($2::bigint IS NULL OR org_id = $2) AND deleted_at IS NULL
+FOR UPDATE
+`, invoiceID, orgID).Scan(&invOrgID, &meterID, &periodID, &lastMeter, &status, &curVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return application.WaterInvoice{}, application.ErrNotFound
+	}
+	if err != nil {
+		return application.WaterInvoice{}, err
+	}
+
+	st := strings.ToLower(strings.TrimSpace(status))
+	if st == "paid" || st == "deleted" {
+		return application.WaterInvoice{}, fmt.Errorf("%w: cannot edit invoice with status %q", application.ErrConflict, status)
+	}
+
+	var periodStatus string
+	err = tx.QueryRow(ctx, `
+SELECT status FROM invoice_period
+WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+`, periodID, invOrgID).Scan(&periodStatus)
+	if err == nil && !strings.EqualFold(strings.TrimSpace(periodStatus), "active") {
+		return application.WaterInvoice{}, fmt.Errorf("%w: billing period %d is not active", application.ErrConflict, periodID)
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return application.WaterInvoice{}, err
+	}
+
+	if cmd.Version != nil && curVersion != *cmd.Version {
+		return application.WaterInvoice{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+	}
+	if cmd.CurrentMeter < lastMeter {
+		return application.WaterInvoice{}, fmt.Errorf("%w: current_meter must be >= last_meter", application.ErrBadRequest)
+	}
+
+	// Lock meter row before updating last_meter_recording
+	var lockedMeterID int64
+	if err := tx.QueryRow(ctx, `SELECT meter_id FROM tw_meter_infos WHERE meter_id = $1 AND org_id = $2 AND deleted_at IS NULL FOR UPDATE`, meterID, invOrgID).Scan(&lockedMeterID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return application.WaterInvoice{}, application.ErrNotFound
+		}
+		return application.WaterInvoice{}, err
+	}
+
+	rc, err := s.GetActiveRateConfig(ctx, &invOrgID)
+	if err != nil {
+		return application.WaterInvoice{}, err
+	}
+	unitsUsed := math.Max(0, cmd.CurrentMeter-lastMeter)
+	bill := application.CalculateProgressiveWaterBill(unitsUsed, rc.Tiers, rc.ReserveFee, rc.VatPercent)
+
+	if _, err := tx.Exec(ctx, `
+UPDATE tw_invoice
+SET currentmeter = $2,
+    water_used = $3,
+    paid = $4,
+    reserve_meter = $5,
+    vat = $6,
+    totalpaid = $7,
+    ocr_text = COALESCE(NULLIF($8, ''), ocr_text),
+    ocr_confidence = CASE WHEN $9::numeric > 0 THEN $9::numeric ELSE ocr_confidence END,
+    version = version + 1,
+    updated_at = NOW()
+WHERE id = $1 AND org_id = $10 AND deleted_at IS NULL
+`, invoiceID, cmd.CurrentMeter, bill.UnitsUsed, bill.WaterCharge, bill.ReserveFee, bill.VatAmount, bill.TotalPayable, strings.TrimSpace(cmd.OCRText), cmd.OCRConfidence, invOrgID); err != nil {
+		return application.WaterInvoice{}, err
+	}
+
+	var latestInvID int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM tw_invoice WHERE meter_id_fk = $1 AND org_id = $2 AND deleted_at IS NULL ORDER BY id DESC LIMIT 1`, meterID, invOrgID).Scan(&latestInvID); err == nil && latestInvID == invoiceID {
+		if _, err := tx.Exec(ctx, `UPDATE tw_meter_infos SET last_meter_recording = $1, updated_at = NOW() WHERE meter_id = $2 AND org_id = $3 AND deleted_at IS NULL`, int(math.Round(cmd.CurrentMeter)), meterID, invOrgID); err != nil {
+			return application.WaterInvoice{}, err
+		}
+	}
+
+	updated, err := s.getInvoiceByID(ctx, tx, &invOrgID, invoiceID)
+	if err != nil {
+		return application.WaterInvoice{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return application.WaterInvoice{}, err
+	}
+	return updated, nil
 }
 
 func (s *Store) SyncOfflineReadings(ctx context.Context, orgID int64, recorderID int64, readings []application.RecordMeterReadingCommand) (application.OfflineSyncBatchResult, error) {
@@ -1124,7 +1288,10 @@ SELECT id FROM ins
 			}
 			code := "SYNC_ERROR"
 			msg := "failed to record meter reading"
-			if isUniqueViolation(insErr) {
+			if isUniquePeriodReadingViolation(insErr) {
+				code = "DUPLICATE_PERIOD_READING"
+				msg = "meter reading already recorded for this period"
+			} else if isUniqueViolation(insErr) {
 				code = "DUPLICATE_INVOICE_NO"
 				msg = "duplicate invoice number"
 			}
@@ -1195,7 +1362,7 @@ SELECT inv.id, inv.inv_no, inv.org_id, inv.meter_id_fk,
        COALESCE(u.house_no, ''), COALESCE(z.zone_name, ''), m.route_id,
        inv.inv_period_id_fk, COALESCE(p.inv_p_name, ''),
        inv.lastmeter::float8, inv.currentmeter::float8, inv.water_used::float8,
-       inv.totalpaid::float8, inv.status, COALESCE(inv.recorded_at::text, '')
+       inv.totalpaid::float8, inv.status, COALESCE(inv.recorded_at::text, ''), COALESCE(inv.version, 1)
 FROM tw_invoice inv
 INNER JOIN tw_meter_infos m ON m.meter_id = inv.meter_id_fk AND m.deleted_at IS NULL
 LEFT JOIN users u ON u.id = m.user_id
@@ -1220,7 +1387,7 @@ ORDER BY inv.id DESC
 				&item.HouseNo, &item.ZoneName, &item.RouteID,
 				&item.PeriodID, &item.PeriodName,
 				&item.LastMeter, &current, &item.WaterUsed,
-				&item.TotalPaid, &item.InvoiceStatus, &item.RecordedAt,
+				&item.TotalPaid, &item.InvoiceStatus, &item.RecordedAt, &item.Version,
 			); err != nil {
 				rows.Close()
 				return nil, err
@@ -1296,7 +1463,7 @@ SELECT inv.id, inv.inv_no, COALESCE(inv.client_reading_id, ''), inv.org_id, COAL
        inv.paid::float8, inv.reserve_meter::float8, inv.vat::float8, inv.totalpaid::float8,
        inv.reading_photo_url, inv.ocr_text, inv.ocr_confidence::float8, inv.status,
        COALESCE(inv.payment_method, ''), COALESCE(inv.receipt_no, ''), COALESCE(inv.paid_at::text, ''), COALESCE(inv.cashier_id, 0),
-       inv.recorded_at::text
+       inv.recorded_at::text, COALESCE(inv.version, 1)
 FROM tw_invoice inv
 LEFT JOIN organizations o ON o.id = inv.org_id
 LEFT JOIN tw_meter_infos m ON m.meter_id = inv.meter_id_fk
@@ -1487,7 +1654,7 @@ SELECT inv.id, inv.inv_no, COALESCE(inv.client_reading_id, ''), inv.org_id, COAL
        inv.paid::float8, inv.reserve_meter::float8, inv.vat::float8, inv.totalpaid::float8,
        inv.reading_photo_url, inv.ocr_text, inv.ocr_confidence::float8, inv.status,
        COALESCE(inv.payment_method, ''), COALESCE(inv.receipt_no, ''), COALESCE(inv.paid_at::text, ''), COALESCE(inv.cashier_id, 0),
-       inv.recorded_at::text
+       inv.recorded_at::text, COALESCE(inv.version, 1)
 FROM tw_invoice inv
 INNER JOIN tw_meter_infos m ON m.meter_id = inv.meter_id_fk
 LEFT JOIN organizations o ON o.id = inv.org_id
@@ -1775,7 +1942,7 @@ SELECT inv.id, inv.inv_no, COALESCE(inv.client_reading_id, ''), inv.org_id, COAL
        inv.paid::float8, inv.reserve_meter::float8, inv.vat::float8, inv.totalpaid::float8,
        inv.reading_photo_url, inv.ocr_text, inv.ocr_confidence::float8, inv.status,
        COALESCE(inv.payment_method, ''), COALESCE(inv.receipt_no, ''), COALESCE(inv.paid_at::text, ''), COALESCE(inv.cashier_id, 0),
-       inv.recorded_at::text
+       inv.recorded_at::text, COALESCE(inv.version, 1)
 FROM tw_invoice inv
 LEFT JOIN organizations o ON o.id = inv.org_id
 LEFT JOIN tw_meter_infos m ON m.meter_id = inv.meter_id_fk
@@ -1838,7 +2005,7 @@ SELECT dn.id::text, dn.org_id, dn.user_id,
        COALESCE(dn.notice_sent_at::text, ''),
        COALESCE(dn.cut_at::text, ''), dn.cut_by, dn.cut_meter_reading::float8,
        COALESCE(dn.restored_at::text, ''), dn.restored_by,
-       dn.created_at::text
+       dn.created_at::text, COALESCE(dn.version, 1)
 FROM debt_notices dn
 LEFT JOIN users u ON u.id = dn.user_id AND u.org_id = dn.org_id
 `
@@ -1852,7 +2019,7 @@ func scanDebtNotice(row pgx.Row) (application.DebtNotice, error) {
 		&n.NoticeSentAt,
 		&n.CutAt, &n.CutBy, &n.CutMeterReading,
 		&n.RestoredAt, &n.RestoredBy,
-		&n.CreatedAt,
+		&n.CreatedAt, &n.Version,
 	); err != nil {
 		return application.DebtNotice{}, err
 	}
@@ -1877,14 +2044,24 @@ func (s *Store) InsertDebtNotice(ctx context.Context, orgID *int64, cmd applicat
 		resolvedOrgID = *orgID
 	}
 
+	idemKey := strings.TrimSpace(cmd.IdempotencyKey)
+	if idemKey != "" && resolvedOrgID > 0 {
+		existing, findErr := scanDebtNotice(tx.QueryRow(ctx, debtNoticeSelectCols+`WHERE dn.org_id = $1 AND dn.idempotency_key = $2 AND dn.deleted_at IS NULL LIMIT 1`, resolvedOrgID, idemKey))
+		if findErr == nil {
+			return existing, nil
+		}
+	}
+
+	sortedInvIDs := sortAndDedupeInt64s(cmd.InvoiceIDs)
 	var totalOverdue float64
 	const qInv = `
 SELECT inv.org_id, m.user_id, inv.totalpaid::float8, inv.status
 FROM tw_invoice inv
 INNER JOIN tw_meter_infos m ON m.meter_id = inv.meter_id_fk AND m.org_id = inv.org_id AND m.deleted_at IS NULL
 WHERE inv.id = $1 AND ($2::bigint IS NULL OR inv.org_id = $2) AND inv.deleted_at IS NULL
+FOR UPDATE OF inv
 `
-	for _, invID := range cmd.InvoiceIDs {
+	for _, invID := range sortedInvIDs {
 		var invOrgID, invUserID int64
 		var totalPaid float64
 		var status string
@@ -1911,13 +2088,42 @@ WHERE inv.id = $1 AND ($2::bigint IS NULL OR inv.org_id = $2) AND inv.deleted_at
 	}
 	totalOverdue = math.Round(totalOverdue*100) / 100
 
+	if idemKey != "" {
+		existing, findErr := scanDebtNotice(tx.QueryRow(ctx, debtNoticeSelectCols+`WHERE dn.org_id = $1 AND dn.idempotency_key = $2 AND dn.deleted_at IS NULL LIMIT 1`, resolvedOrgID, idemKey))
+		if findErr == nil {
+			return existing, nil
+		}
+	}
+
+	var overlapExists bool
+	if err := tx.QueryRow(ctx, `
+SELECT EXISTS(
+  SELECT 1 FROM debt_notices
+  WHERE org_id = $1 AND user_id = $2 AND deleted_at IS NULL
+    AND status IN ('pending', 'sent', 'cut')
+    AND invoice_ids && $3::bigint[]
+)
+`, resolvedOrgID, cmd.UserID, sortedInvIDs).Scan(&overlapExists); err != nil {
+		return application.DebtNotice{}, err
+	}
+	if overlapExists {
+		return application.DebtNotice{}, fmt.Errorf("%w: an active debt notice already exists for one or more selected invoices", application.ErrConflict)
+	}
+
 	const qIns = `
-INSERT INTO debt_notices (org_id, user_id, invoice_ids, total_overdue_amount, status, notice_sent_at)
-VALUES ($1, $2, $3::bigint[], $4, 'sent', NOW())
+INSERT INTO debt_notices (org_id, user_id, invoice_ids, total_overdue_amount, status, notice_sent_at, idempotency_key)
+VALUES ($1, $2, $3::bigint[], $4, 'sent', NOW(), NULLIF($5, ''))
 RETURNING id::text
 `
 	var newID string
-	if err := tx.QueryRow(ctx, qIns, resolvedOrgID, cmd.UserID, cmd.InvoiceIDs, totalOverdue).Scan(&newID); err != nil {
+	if err := tx.QueryRow(ctx, qIns, resolvedOrgID, cmd.UserID, sortedInvIDs, totalOverdue, idemKey).Scan(&newID); err != nil {
+		if idemKey != "" && isUniqueViolation(err) {
+			_ = tx.Rollback(ctx)
+			return scanDebtNotice(s.db.QueryRow(ctx, debtNoticeSelectCols+`WHERE dn.org_id = $1 AND dn.idempotency_key = $2 AND dn.deleted_at IS NULL LIMIT 1`, resolvedOrgID, idemKey))
+		}
+		if isUniqueViolation(err) {
+			return application.DebtNotice{}, fmt.Errorf("%w: duplicate debt notice", application.ErrConflict)
+		}
 		return application.DebtNotice{}, err
 	}
 
@@ -1984,14 +2190,14 @@ func (s *Store) CutMeterByDebtNotice(ctx context.Context, orgID *int64, id strin
 		return application.DebtNotice{}, err
 	}
 
-	var noticeOrgID, noticeUserID int64
+	var noticeOrgID, noticeUserID, curVersion int64
 	var status string
 	err = tx.QueryRow(ctx, `
-SELECT org_id, user_id, status
+SELECT org_id, user_id, status, COALESCE(version, 1)
 FROM debt_notices
 WHERE id = $1::uuid AND ($2::bigint IS NULL OR org_id = $2) AND deleted_at IS NULL
 FOR UPDATE
-`, strings.TrimSpace(id), orgID).Scan(&noticeOrgID, &noticeUserID, &status)
+`, strings.TrimSpace(id), orgID).Scan(&noticeOrgID, &noticeUserID, &status, &curVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.DebtNotice{}, fmt.Errorf("%w: debt notice not found", application.ErrNotFound)
 	}
@@ -2000,6 +2206,9 @@ FOR UPDATE
 	}
 	if status != application.DebtNoticeStatusSent && status != application.DebtNoticeStatusPending {
 		return application.DebtNotice{}, fmt.Errorf("%w: debt notice status %q cannot be cut", application.ErrConflict, status)
+	}
+	if cmd.Version != nil && curVersion != *cmd.Version {
+		return application.DebtNotice{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
 	}
 
 	// Lock active non-deleted meters for this user in ascending meter_id order before updating.
@@ -2030,7 +2239,7 @@ FOR UPDATE
 
 	if _, err := tx.Exec(ctx, `
 UPDATE debt_notices
-SET status = 'cut', cut_meter_reading = $2, cut_by = $3, cut_at = NOW()
+SET status = 'cut', cut_meter_reading = $2, cut_by = $3, cut_at = NOW(), version = version + 1
 WHERE id = $1::uuid AND org_id = $4 AND deleted_at IS NULL
 `, strings.TrimSpace(id), cmd.MeterReading, cmd.CutBy, noticeOrgID); err != nil {
 		return application.DebtNotice{}, err
@@ -2056,7 +2265,7 @@ WHERE meter_id = ANY($2::bigint[]) AND org_id = $3 AND deleted_at IS NULL AND st
 	return updated, nil
 }
 
-func (s *Store) RestoreMeterByDebtNotice(ctx context.Context, orgID *int64, id string, restoredBy int64) (application.DebtNotice, error) {
+func (s *Store) RestoreMeterByDebtNotice(ctx context.Context, orgID *int64, id string, restoredBy int64, version *int64) (application.DebtNotice, error) {
 	if !application.IsValidUUID(id) {
 		return application.DebtNotice{}, fmt.Errorf("%w: debt notice not found", application.ErrNotFound)
 	}
@@ -2069,14 +2278,14 @@ func (s *Store) RestoreMeterByDebtNotice(ctx context.Context, orgID *int64, id s
 		return application.DebtNotice{}, err
 	}
 
-	var noticeOrgID, noticeUserID int64
+	var noticeOrgID, noticeUserID, curVersion int64
 	var status string
 	err = tx.QueryRow(ctx, `
-SELECT org_id, user_id, status
+SELECT org_id, user_id, status, COALESCE(version, 1)
 FROM debt_notices
 WHERE id = $1::uuid AND ($2::bigint IS NULL OR org_id = $2) AND deleted_at IS NULL
 FOR UPDATE
-`, strings.TrimSpace(id), orgID).Scan(&noticeOrgID, &noticeUserID, &status)
+`, strings.TrimSpace(id), orgID).Scan(&noticeOrgID, &noticeUserID, &status, &curVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.DebtNotice{}, fmt.Errorf("%w: debt notice not found", application.ErrNotFound)
 	}
@@ -2085,6 +2294,9 @@ FOR UPDATE
 	}
 	if status != application.DebtNoticeStatusCut {
 		return application.DebtNotice{}, fmt.Errorf("%w: debt notice status %q cannot be restored", application.ErrConflict, status)
+	}
+	if version != nil && curVersion != *version {
+		return application.DebtNotice{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
 	}
 
 	var unpaidCount int
@@ -2129,7 +2341,7 @@ FOR UPDATE
 
 	if _, err := tx.Exec(ctx, `
 UPDATE debt_notices
-SET status = 'restored', restored_by = $2, restored_at = NOW()
+SET status = 'restored', restored_by = $2, restored_at = NOW(), version = version + 1
 WHERE id = $1::uuid AND org_id = $3 AND deleted_at IS NULL
 `, strings.TrimSpace(id), restoredBy, noticeOrgID); err != nil {
 		return application.DebtNotice{}, err
@@ -2162,7 +2374,7 @@ SELECT i.id::text, i.org_id, i.reporter_user_id,
        COALESCE(i.photo_url, ''), i.status,
        i.assigned_to, COALESCE(i.assigned_at::text, ''),
        COALESCE(i.resolved_at::text, ''), COALESCE(i.resolution_note, ''),
-       i.created_at::text
+       i.created_at::text, COALESCE(i.version, 1)
 FROM incidents i
 LEFT JOIN users u ON u.id = i.reporter_user_id AND u.org_id = i.org_id
 `
@@ -2175,7 +2387,7 @@ SELECT i.id::text, i.org_id, i.reporter_user_id,
        COALESCE(i.photo_url, ''), i.status,
        i.assigned_to, COALESCE(i.assigned_at::text, ''),
        COALESCE(i.resolved_at::text, ''), COALESCE(i.resolution_note, ''),
-       i.created_at::text
+       i.created_at::text, COALESCE(i.version, 1)
 FROM incidents i
 LEFT JOIN users u ON u.id = i.reporter_user_id AND u.org_id = i.org_id
 `
@@ -2189,7 +2401,7 @@ func scanIncidentList(row pgx.Row) (application.Incident, error) {
 		&inc.PhotoURL, &inc.Status,
 		&inc.AssignedTo, &inc.AssignedAt,
 		&inc.ResolvedAt, &inc.ResolutionNote,
-		&inc.CreatedAt,
+		&inc.CreatedAt, &inc.Version,
 	); err != nil {
 		return application.Incident{}, err
 	}
@@ -2206,7 +2418,7 @@ func scanIncidentDetail(row pgx.Row) (application.Incident, error) {
 		&inc.PhotoURL, &inc.Status,
 		&inc.AssignedTo, &inc.AssignedAt,
 		&inc.ResolvedAt, &inc.ResolutionNote,
-		&inc.CreatedAt,
+		&inc.CreatedAt, &inc.Version,
 	); err != nil {
 		return application.Incident{}, err
 	}
@@ -2214,13 +2426,25 @@ func scanIncidentDetail(row pgx.Row) (application.Incident, error) {
 }
 
 func (s *Store) InsertIncident(ctx context.Context, orgID int64, reporterUserID int64, cmd application.CreateIncidentCommand) (application.Incident, error) {
+	idemKey := strings.TrimSpace(cmd.IdempotencyKey)
+	if idemKey != "" {
+		if existing, findErr := scanIncidentDetail(s.db.QueryRow(ctx, incidentDetailSelectCols+`WHERE i.org_id = $1 AND i.idempotency_key = $2 AND i.deleted_at IS NULL LIMIT 1`, orgID, idemKey)); findErr == nil {
+			return existing, nil
+		}
+	}
 	var newID string
 	err := s.db.QueryRow(ctx, `
-INSERT INTO incidents (org_id, reporter_user_id, incident_type, description, lat, lng, photo_url, status)
-VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), 'open')
+INSERT INTO incidents (org_id, reporter_user_id, incident_type, description, lat, lng, photo_url, status, idempotency_key)
+VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), 'open', NULLIF($8, ''))
 RETURNING id::text
-`, orgID, reporterUserID, strings.ToLower(strings.TrimSpace(cmd.IncidentType)), strings.TrimSpace(cmd.Description), cmd.Lat, cmd.Lng, strings.TrimSpace(cmd.PhotoURL)).Scan(&newID)
+`, orgID, reporterUserID, strings.ToLower(strings.TrimSpace(cmd.IncidentType)), strings.TrimSpace(cmd.Description), cmd.Lat, cmd.Lng, strings.TrimSpace(cmd.PhotoURL), idemKey).Scan(&newID)
 	if err != nil {
+		if idemKey != "" && isUniqueViolation(err) {
+			return scanIncidentDetail(s.db.QueryRow(ctx, incidentDetailSelectCols+`WHERE i.org_id = $1 AND i.idempotency_key = $2 AND i.deleted_at IS NULL LIMIT 1`, orgID, idemKey))
+		}
+		if isUniqueViolation(err) {
+			return application.Incident{}, fmt.Errorf("%w: duplicate incident", application.ErrConflict)
+		}
 		return application.Incident{}, err
 	}
 	return scanIncidentDetail(s.db.QueryRow(ctx, incidentDetailSelectCols+`WHERE i.id = $1::uuid AND i.org_id = $2`, newID, orgID))
@@ -2291,7 +2515,7 @@ func (s *Store) FindIncidentByID(ctx context.Context, orgID *int64, id string) (
 	return inc, nil
 }
 
-func (s *Store) AssignIncident(ctx context.Context, orgID *int64, id string, staffID int64) (application.Incident, error) {
+func (s *Store) AssignIncident(ctx context.Context, orgID *int64, id string, staffID int64, version *int64) (application.Incident, error) {
 	trimmed := strings.TrimSpace(id)
 	if !application.IsValidUUID(trimmed) {
 		return application.Incident{}, fmt.Errorf("%w: incident not found", application.ErrNotFound)
@@ -2305,15 +2529,15 @@ func (s *Store) AssignIncident(ctx context.Context, orgID *int64, id string, sta
 		return application.Incident{}, err
 	}
 
-	var incOrgID int64
+	var incOrgID, curVersion int64
 	var status, desc string
 	var prevAssigned *int64
 	err = tx.QueryRow(ctx, `
-SELECT org_id, status, assigned_to, COALESCE(description, '')
+SELECT org_id, status, assigned_to, COALESCE(description, ''), COALESCE(version, 1)
 FROM incidents
 WHERE id = $1::uuid AND ($2::bigint IS NULL OR org_id = $2) AND deleted_at IS NULL
 FOR UPDATE
-`, trimmed, orgID).Scan(&incOrgID, &status, &prevAssigned, &desc)
+`, trimmed, orgID).Scan(&incOrgID, &status, &prevAssigned, &desc, &curVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.Incident{}, fmt.Errorf("%w: incident not found", application.ErrNotFound)
 	}
@@ -2322,6 +2546,9 @@ FOR UPDATE
 	}
 	if status != application.IncidentStatusOpen && status != application.IncidentStatusInProgress {
 		return application.Incident{}, fmt.Errorf("%w: incident status %q cannot be assigned", application.ErrBadRequest, status)
+	}
+	if version != nil && curVersion != *version {
+		return application.Incident{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
 	}
 
 	var staffExists bool
@@ -2345,7 +2572,7 @@ SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND org_id = $2 AND deleted_at I
 
 	if _, err := tx.Exec(ctx, `
 UPDATE incidents
-SET status = 'in_progress', assigned_to = $2, assigned_at = NOW(), description = $3
+SET status = 'in_progress', assigned_to = $2, assigned_at = NOW(), description = $3, version = version + 1
 WHERE id = $1::uuid AND org_id = $4
 `, trimmed, staffID, desc, incOrgID); err != nil {
 		return application.Incident{}, err
@@ -2361,7 +2588,7 @@ WHERE id = $1::uuid AND org_id = $4
 	return updated, nil
 }
 
-func (s *Store) ResolveIncident(ctx context.Context, orgID *int64, id string, resolutionNote string) (application.Incident, error) {
+func (s *Store) ResolveIncident(ctx context.Context, orgID *int64, id string, resolutionNote string, version *int64) (application.Incident, error) {
 	trimmed := strings.TrimSpace(id)
 	if !application.IsValidUUID(trimmed) {
 		return application.Incident{}, fmt.Errorf("%w: incident not found", application.ErrNotFound)
@@ -2375,14 +2602,14 @@ func (s *Store) ResolveIncident(ctx context.Context, orgID *int64, id string, re
 		return application.Incident{}, err
 	}
 
-	var incOrgID int64
+	var incOrgID, curVersion int64
 	var status string
 	err = tx.QueryRow(ctx, `
-SELECT org_id, status
+SELECT org_id, status, COALESCE(version, 1)
 FROM incidents
 WHERE id = $1::uuid AND ($2::bigint IS NULL OR org_id = $2) AND deleted_at IS NULL
 FOR UPDATE
-`, trimmed, orgID).Scan(&incOrgID, &status)
+`, trimmed, orgID).Scan(&incOrgID, &status, &curVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.Incident{}, fmt.Errorf("%w: incident not found", application.ErrNotFound)
 	}
@@ -2392,10 +2619,13 @@ FOR UPDATE
 	if status != application.IncidentStatusInProgress {
 		return application.Incident{}, fmt.Errorf("%w: incident status %q must be in_progress to resolve", application.ErrBadRequest, status)
 	}
+	if version != nil && curVersion != *version {
+		return application.Incident{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+	}
 
 	if _, err := tx.Exec(ctx, `
 UPDATE incidents
-SET status = 'resolved', resolved_at = NOW(), resolution_note = $2
+SET status = 'resolved', resolved_at = NOW(), resolution_note = $2, version = version + 1
 WHERE id = $1::uuid AND org_id = $3
 `, trimmed, strings.TrimSpace(resolutionNote), incOrgID); err != nil {
 		return application.Incident{}, err

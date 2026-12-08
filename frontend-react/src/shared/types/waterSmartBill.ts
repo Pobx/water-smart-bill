@@ -16,6 +16,7 @@ export interface OrganizationInfo {
   qr_promptpay_id?: string
   qr_merchant_name?: string
   payment_due_days?: number
+  version?: number
 }
 
 export interface VillageZone {
@@ -39,6 +40,7 @@ export interface Homeowner {
   line_user_id: string
   image: string
   avatar_url: string
+  version?: number
 }
 
 export interface MeterRoute {
@@ -60,6 +62,16 @@ export interface WaterMeterItem {
   last_meter_recording: number
   status: 'active' | 'cutmeter'
   route_id?: number | null
+  version?: number
+}
+
+export interface InvoicePeriodItem {
+  id: number
+  org_id: number
+  period_name: string
+  start_date: string
+  end_date: string
+  status: string
 }
 
 export interface InvoiceItem {
@@ -88,6 +100,7 @@ export interface InvoiceItem {
   paid_at?: string
   cashier_id?: number
   recorded_at: string
+  version?: number
 }
 
 export type WaterInvoiceItem = InvoiceItem
@@ -111,6 +124,7 @@ export interface MeterReadingStatusItem {
   reading_status: 'recorded' | 'pending'
   invoice_status?: string
   recorded_at?: string
+  version?: number
 }
 
 export function makeDefaultAvatarDataUri(name: string): string {

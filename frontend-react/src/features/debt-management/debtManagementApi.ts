@@ -20,6 +20,7 @@ export interface DebtNotice {
   restored_at?: string
   restored_by?: number | null
   created_at: string
+  version?: number
 }
 
 export interface OutstandingBalanceResponse {
@@ -68,30 +69,41 @@ export async function fetchDebtNotices(
 
 export async function createDebtNotice(
   payload: CreateDebtNoticePayload,
-  token?: string
+  token?: string,
+  idempotencyKey?: string,
 ): Promise<DebtNotice> {
   return apiRequest<DebtNotice>('/api/v1/debt-notices', {
     method: 'POST',
     body: JSON.stringify(payload),
     token,
+    idempotencyKey,
   })
 }
 
 export async function cutMeter(
   id: string,
   meterReading: number,
-  token?: string
+  token?: string,
+  version?: number,
 ): Promise<DebtNotice> {
   return apiRequest<DebtNotice>(`/api/v1/debt-notices/${encodeURIComponent(id)}/cut`, {
     method: 'PATCH',
-    body: JSON.stringify({ meter_reading: meterReading }),
+    body: JSON.stringify({
+      meter_reading: meterReading,
+      ...(version !== undefined ? { version } : {}),
+    }),
     token,
   })
 }
 
-export async function restoreMeter(id: string, token?: string): Promise<DebtNotice> {
+export async function restoreMeter(
+  id: string,
+  token?: string,
+  version?: number,
+): Promise<DebtNotice> {
   return apiRequest<DebtNotice>(`/api/v1/debt-notices/${encodeURIComponent(id)}/restore`, {
     method: 'PATCH',
+    ...(version !== undefined ? { body: JSON.stringify({ version }) } : {}),
     token,
   })
 }

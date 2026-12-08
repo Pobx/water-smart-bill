@@ -294,6 +294,24 @@ func (s *WaterBillService) RecordMeterReading(ctx context.Context, claims applic
 	return inv, err
 }
 
+func (s *WaterBillService) UpdateMeterReading(ctx context.Context, claims application.Claims, invoiceID int64, cmd application.UpdateMeterReadingCommand) (application.WaterInvoice, error) {
+	if invoiceID <= 0 {
+		return application.WaterInvoice{}, fmt.Errorf("%w: invalid invoice id", application.ErrBadRequest)
+	}
+	if _, err := cmd.IsValid(); err != nil {
+		return application.WaterInvoice{}, err
+	}
+	scoped, err := claims.ResolveOrgScope(nil)
+	if err != nil {
+		return application.WaterInvoice{}, err
+	}
+	inv, err := s.Repository.UpdateMeterReading(ctx, scoped, invoiceID, cmd)
+	if err == nil {
+		s.invalidateScopedBundle(scoped, inv.OrgID)
+	}
+	return inv, err
+}
+
 func (s *WaterBillService) ListReadings(ctx context.Context, claims application.Claims, requestedOrgID *int64, filter application.MeterReadingFilter) ([]application.MeterReadingItem, error) {
 	status := strings.ToLower(strings.TrimSpace(filter.Status))
 	if status != "" && status != "recorded" && status != "pending" {
@@ -566,7 +584,7 @@ func (s *WaterBillService) CutMeter(ctx context.Context, claims application.Clai
 	return updated, err
 }
 
-func (s *WaterBillService) RestoreMeter(ctx context.Context, claims application.Claims, debtNoticeID string) (application.DebtNotice, error) {
+func (s *WaterBillService) RestoreMeter(ctx context.Context, claims application.Claims, debtNoticeID string, version *int64) (application.DebtNotice, error) {
 	id := strings.TrimSpace(debtNoticeID)
 	if !application.IsValidUUID(id) {
 		return application.DebtNotice{}, fmt.Errorf("%w: debt notice not found", application.ErrNotFound)
@@ -594,7 +612,7 @@ func (s *WaterBillService) RestoreMeter(ctx context.Context, claims application.
 	if uid, ok := claims.ResolvedUserID(); ok {
 		restoredBy = uid
 	}
-	updated, err := s.Repository.RestoreMeterByDebtNotice(ctx, scoped, id, restoredBy)
+	updated, err := s.Repository.RestoreMeterByDebtNotice(ctx, scoped, id, restoredBy, version)
 	if err == nil {
 		s.invalidateScopedBundle(scoped, updated.OrgID)
 	}
@@ -874,7 +892,7 @@ func (s *WaterBillService) AssignIncident(ctx context.Context, claims applicatio
 	if err != nil {
 		return application.Incident{}, err
 	}
-	return s.Repository.AssignIncident(ctx, scoped, trimmed, cmd.StaffID)
+	return s.Repository.AssignIncident(ctx, scoped, trimmed, cmd.StaffID, cmd.Version)
 }
 
 func (s *WaterBillService) ResolveIncident(ctx context.Context, claims application.Claims, id string, cmd application.ResolveIncidentCommand) (application.Incident, error) {
@@ -889,5 +907,5 @@ func (s *WaterBillService) ResolveIncident(ctx context.Context, claims applicati
 	if err != nil {
 		return application.Incident{}, err
 	}
-	return s.Repository.ResolveIncident(ctx, scoped, trimmed, strings.TrimSpace(cmd.ResolutionNote))
+	return s.Repository.ResolveIncident(ctx, scoped, trimmed, strings.TrimSpace(cmd.ResolutionNote), cmd.Version)
 }

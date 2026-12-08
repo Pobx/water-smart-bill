@@ -247,6 +247,17 @@ if [[ "$PHOTO_CODE" != "410" ]]; then
 fi
 record_pass "zero-storage-photo (410 Gone)"
 
+# 6b. Optimistic Locking 409 check (non-destructive stale version=0 on POST /api/v1/organizations)
+STALE_ORG_CODE=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" \
+  -X POST "${API_BASE_URL}/api/v1/organizations" \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"org_code":"HSG1","org_name":"Smoke Stale Version Check","vat":7,"version":0}' || echo "000")
+if [[ "$STALE_ORG_CODE" != "409" ]]; then
+  fail_smoke "POST /api/v1/organizations with stale version=0 returned HTTP ${STALE_ORG_CODE} (expected 409 Conflict)"
+fi
+record_pass "optimistic-lock-stale-version (409)"
+
 # 7. Single-Device Session Revocation (smoke-device-2 kicks smoke-device-1)
 LOGIN2_BODY="$TMP_DIR/login2.json"
 LOGIN2_CODE="$(attempt_login "smoke-device-2" "$LOGIN2_BODY")"

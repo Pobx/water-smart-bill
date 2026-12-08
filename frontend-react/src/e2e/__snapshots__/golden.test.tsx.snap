@@ -159,6 +159,12 @@ exports[`Golden Snapshot Tests (Visual & Structural Characterization) > matches 
               </div>
             </div>
           </div>
+          <button
+            class="w-full rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+            type="button"
+          >
+            💾 บันทึกข้อมูล อบต.
+          </button>
         </div>
         <form
           class="mt-5 border-t border-slate-100 pt-4"

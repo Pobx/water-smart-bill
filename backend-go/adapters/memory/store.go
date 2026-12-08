@@ -28,8 +28,10 @@ type Store struct {
 	invoices       []application.WaterInvoice
 	paymentBatches map[string]application.PaymentBatchResult
 	debtNotices     []application.DebtNotice
+	debtNoticeIdem  map[string]string
 	nextDebtSeq     uint64
 	incidents       []application.Incident
+	incidentIdem    map[string]string
 	nextIncidentSeq uint64
 	nextZoneID      int64
 	nextSubID   int64
@@ -63,6 +65,7 @@ func NewStore() *Store {
 			CutMeterThreshold: 3,
 			OverdueThreshold:  2,
 			VatRate:           7.0,
+			Version:           1,
 		},
 		tambons: []application.TambonInfo{
 			{
@@ -174,6 +177,7 @@ func NewStore() *Store {
 				{TierOrder: 3, MinUnits: 21, MaxUnits: intPtr(50), RatePerUnit: 10.0, Comment: "หน่วยที่ 21 - 50 (10 บาท/หน่วย)"},
 				{TierOrder: 4, MinUnits: 51, MaxUnits: nil, RatePerUnit: 12.0, Comment: "ตั้งแต่ 51 หน่วยขึ้นไป (12 บาท/หน่วย)"},
 			},
+			Version: 1,
 		},
 		periods: []application.InvoicePeriod{
 			{ID: 1, OrgID: 1, PeriodName: "11/2569", StartDate: "2026-11-01", EndDate: "2026-11-30", Status: "active"},
@@ -201,6 +205,7 @@ func NewStore() *Store {
 				OweCount:           1,
 				CutMeter:           "0",
 				LastMeterRecording: 120,
+				Version:            1,
 			},
 			{
 				MeterID:            2,
@@ -223,6 +228,7 @@ func NewStore() *Store {
 				OweCount:           0,
 				CutMeter:           "0",
 				LastMeterRecording: 85,
+				Version:            1,
 			},
 		},
 		invoices: []application.WaterInvoice{
@@ -251,6 +257,7 @@ func NewStore() *Store {
 				OCRConfidence:   98.2,
 				Status:          "invoice",
 				RecordedAt:      "2026-11-18T08:00:00Z",
+				Version:         1,
 			},
 			{
 				ID:              2,
@@ -277,12 +284,15 @@ func NewStore() *Store {
 				OCRConfidence:   99.0,
 				Status:          "paid",
 				RecordedAt:      "2026-10-25T09:30:00Z",
+				Version:         1,
 			},
 		},
-		paymentBatches: map[string]application.PaymentBatchResult{},
+		paymentBatches:  map[string]application.PaymentBatchResult{},
 		debtNotices:     []application.DebtNotice{},
+		debtNoticeIdem:  map[string]string{},
 		nextDebtSeq:     1,
 		incidents:       []application.Incident{},
+		incidentIdem:    map[string]string{},
 		nextIncidentSeq: 1,
 		nextZoneID:     3,
 		nextSubID:   3,
@@ -342,6 +352,9 @@ func (s *Store) UpsertOrganization(_ context.Context, orgID int64, cmd applicati
 	if orgID > 0 && s.org.ID != orgID {
 		return application.Organization{}, application.ErrNotFound
 	}
+	if cmd.Version != nil && s.org.Version != *cmd.Version {
+		return application.Organization{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+	}
 	s.org.Code = strings.TrimSpace(cmd.Code)
 	s.org.Name = strings.TrimSpace(cmd.Name)
 	s.org.Address = strings.TrimSpace(cmd.Address)
@@ -397,6 +410,7 @@ func (s *Store) UpsertOrganization(_ context.Context, orgID int64, cmd applicati
 	if cmd.VatRate >= 0 {
 		s.org.VatRate = cmd.VatRate
 	}
+	s.org.Version++
 	return s.org, nil
 }
 
@@ -449,6 +463,12 @@ func (s *Store) FindMeterRoutes(_ context.Context, orgID *int64) ([]application.
 func (s *Store) CreateZone(_ context.Context, orgID int64, cmd application.CreateZoneCommand) (application.Zone, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	normName := strings.ToLower(strings.TrimSpace(cmd.ZoneName))
+	for _, existing := range s.zones {
+		if existing.OrgID == orgID && strings.ToLower(strings.TrimSpace(existing.ZoneName)) == normName {
+			return application.Zone{}, fmt.Errorf("%w: zone name already exists", application.ErrConflict)
+		}
+	}
 	zID := s.nextZoneID
 	s.nextZoneID++
 	subID := s.nextSubID
@@ -602,6 +622,9 @@ func (s *Store) SaveRateConfig(_ context.Context, orgID int64, cmd application.S
 	if orgID > 0 && s.rateConfig.OrgID != orgID {
 		return application.MeterRateConfig{}, application.ErrForbidden
 	}
+	if cmd.Version != nil && s.rateConfig.Version != *cmd.Version {
+		return application.MeterRateConfig{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+	}
 	if strings.TrimSpace(cmd.MeterTypeName) != "" {
 		s.rateConfig.MeterTypeName = strings.TrimSpace(cmd.MeterTypeName)
 	}
@@ -611,6 +634,7 @@ func (s *Store) SaveRateConfig(_ context.Context, orgID int64, cmd application.S
 	tiers := make([]application.RateTier, len(cmd.Tiers))
 	copy(tiers, cmd.Tiers)
 	s.rateConfig.Tiers = tiers
+	s.rateConfig.Version++
 	return cloneRateConfig(s.rateConfig), nil
 }
 
@@ -622,6 +646,9 @@ func (s *Store) UpdateRateConfig(_ context.Context, orgID *int64, configID int64
 	}
 	if orgID != nil && s.rateConfig.OrgID != *orgID {
 		return application.MeterRateConfig{}, application.ErrForbidden
+	}
+	if cmd.Version != nil && s.rateConfig.Version != *cmd.Version {
+		return application.MeterRateConfig{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
 	}
 	if cmd.PeriodID != nil {
 		for _, p := range s.periods {
@@ -643,6 +670,7 @@ func (s *Store) UpdateRateConfig(_ context.Context, orgID *int64, configID int64
 	tiers := make([]application.RateTier, len(cmd.Tiers))
 	copy(tiers, cmd.Tiers)
 	s.rateConfig.Tiers = tiers
+	s.rateConfig.Version++
 	return cloneRateConfig(s.rateConfig), nil
 }
 
@@ -662,6 +690,12 @@ func (s *Store) ListPeriods(_ context.Context, orgID *int64) ([]application.Invo
 func (s *Store) CreatePeriod(_ context.Context, orgID int64, cmd application.CreateInvoicePeriodCommand) (application.InvoicePeriod, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	normName := strings.ToLower(strings.TrimSpace(cmd.PeriodName))
+	for _, existing := range s.periods {
+		if existing.OrgID == orgID && strings.ToLower(strings.TrimSpace(existing.PeriodName)) == normName {
+			return application.InvoicePeriod{}, fmt.Errorf("%w: billing period already exists", application.ErrConflict)
+		}
+	}
 	id := s.nextPeriod
 	s.nextPeriod++
 	start := strings.TrimSpace(cmd.StartDate)
@@ -710,6 +744,12 @@ func (s *Store) ListMeters(_ context.Context, orgID *int64, zoneID *int64, query
 func (s *Store) CreateMeter(_ context.Context, orgID int64, cmd application.CreateWaterMeterCommand) (application.WaterMeter, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	normNum := strings.ToLower(strings.TrimSpace(cmd.MeterNumber))
+	for _, existing := range s.meters {
+		if strings.ToLower(strings.TrimSpace(existing.MeterNumber)) == normNum {
+			return application.WaterMeter{}, fmt.Errorf("%w: meter number already exists", application.ErrConflict)
+		}
+	}
 	id := s.nextMeterID
 	s.nextMeterID++
 
@@ -777,6 +817,7 @@ func (s *Store) CreateMeter(_ context.Context, orgID int64, cmd application.Crea
 		OweCount:           0,
 		CutMeter:           "0",
 		LastMeterRecording: cmd.InitialReading,
+		Version:            1,
 	}
 	s.meters = append(s.meters, m)
 	return m, nil
@@ -826,6 +867,19 @@ func (s *Store) RecordMeterReading(_ context.Context, orgID int64, _ int64, cmd 
 		return application.WaterInvoice{}, application.ErrBadRequest
 	}
 
+	invNo := strings.TrimSpace(cmd.InvoiceNo)
+	for _, existing := range s.invoices {
+		if existing.OrgID == orgID && existing.MeterID == cmd.MeterID && existing.PeriodID == cmd.PeriodID {
+			if clientID != "" && existing.ClientReadingID == clientID {
+				return existing, nil
+			}
+			return application.WaterInvoice{}, fmt.Errorf("%w: meter reading already recorded for this period", application.ErrConflict)
+		}
+		if invNo != "" && existing.InvoiceNo == invNo {
+			return application.WaterInvoice{}, fmt.Errorf("%w: duplicate invoice number", application.ErrConflict)
+		}
+	}
+
 	unitsUsed := math.Max(0, cmd.CurrentMeter-meter.LastMeterRecording)
 	// Always use authoritative org rate configuration; never allow client override of ReserveFee or VatPercent.
 	reserveFee := s.rateConfig.ReserveFee
@@ -864,11 +918,84 @@ func (s *Store) RecordMeterReading(_ context.Context, orgID int64, _ int64, cmd 
 		OCRConfidence:   cmd.OCRConfidence,
 		Status:          "invoice",
 		RecordedAt:      recordedAt,
+		Version:         1,
 	}
 	s.invoices = append([]application.WaterInvoice{inv}, s.invoices...)
 	s.meters[meterIdx].LastMeterRecording = cmd.CurrentMeter
 	s.meters[meterIdx].OweCount++
 	return inv, nil
+}
+
+func (s *Store) UpdateMeterReading(_ context.Context, orgID *int64, invoiceID int64, cmd application.UpdateMeterReadingCommand) (application.WaterInvoice, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	invIdx := -1
+	for i := range s.invoices {
+		if s.invoices[i].ID == invoiceID {
+			if orgID != nil && *orgID > 0 && s.invoices[i].OrgID != *orgID {
+				return application.WaterInvoice{}, application.ErrNotFound
+			}
+			invIdx = i
+			break
+		}
+	}
+	if invIdx < 0 {
+		return application.WaterInvoice{}, application.ErrNotFound
+	}
+	inv := &s.invoices[invIdx]
+	st := strings.ToLower(strings.TrimSpace(inv.Status))
+	if st == "paid" || st == "deleted" {
+		return application.WaterInvoice{}, fmt.Errorf("%w: cannot edit invoice with status %q", application.ErrConflict, inv.Status)
+	}
+	for _, p := range s.periods {
+		if p.ID == inv.PeriodID && p.OrgID == inv.OrgID {
+			if !strings.EqualFold(strings.TrimSpace(p.Status), "active") {
+				return application.WaterInvoice{}, fmt.Errorf("%w: billing period %d is not active", application.ErrConflict, inv.PeriodID)
+			}
+			break
+		}
+	}
+	if cmd.Version != nil && inv.Version != *cmd.Version {
+		return application.WaterInvoice{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+	}
+	if cmd.CurrentMeter < inv.LastMeter {
+		return application.WaterInvoice{}, fmt.Errorf("%w: current_meter must be >= last_meter", application.ErrBadRequest)
+	}
+
+	unitsUsed := math.Max(0, cmd.CurrentMeter-inv.LastMeter)
+	bill := application.CalculateProgressiveWaterBill(unitsUsed, s.rateConfig.Tiers, s.rateConfig.ReserveFee, s.rateConfig.VatPercent)
+	inv.CurrentMeter = cmd.CurrentMeter
+	inv.WaterUsed = bill.UnitsUsed
+	inv.Paid = bill.WaterCharge
+	inv.ReserveMeter = bill.ReserveFee
+	inv.Vat = bill.VatAmount
+	inv.TotalPaid = bill.TotalPayable
+	if strings.TrimSpace(cmd.OCRText) != "" {
+		inv.OCRText = strings.TrimSpace(cmd.OCRText)
+	}
+	if cmd.OCRConfidence > 0 {
+		inv.OCRConfidence = cmd.OCRConfidence
+	}
+	inv.Version++
+
+	// Update meter's last_meter_recording if this invoice is the latest for that meter
+	isLatest := true
+	for _, other := range s.invoices {
+		if other.MeterID == inv.MeterID && other.OrgID == inv.OrgID && other.ID > inv.ID {
+			isLatest = false
+			break
+		}
+	}
+	if isLatest {
+		for mIdx := range s.meters {
+			if s.meters[mIdx].MeterID == inv.MeterID && s.meters[mIdx].OrgID == inv.OrgID {
+				s.meters[mIdx].LastMeterRecording = cmd.CurrentMeter
+				break
+			}
+		}
+	}
+	return *inv, nil
 }
 
 func (s *Store) ListReadings(_ context.Context, orgID *int64, filter application.MeterReadingFilter) ([]application.MeterReadingItem, error) {
@@ -945,6 +1072,7 @@ func (s *Store) ListReadings(_ context.Context, orgID *int64, filter application
 			ReadingStatus: "recorded",
 			InvoiceStatus: inv.Status,
 			RecordedAt:    inv.RecordedAt,
+			Version:       inv.Version,
 		})
 	}
 
@@ -1026,7 +1154,11 @@ func (s *Store) SyncOfflineReadings(ctx context.Context, orgID int64, recorderID
 			case errors.Is(err, application.ErrBadRequest):
 				code = "INVALID_METER_READING"
 			case errors.Is(err, application.ErrConflict):
-				code = "CONFLICT"
+				if strings.Contains(err.Error(), "already recorded for this period") {
+					code = "DUPLICATE_PERIOD_READING"
+				} else {
+					code = "CONFLICT"
+				}
 			}
 			res.FailedItems = append(res.FailedItems, application.OfflineSyncFailedItem{
 				ClientReadingID: strings.TrimSpace(r.ClientReadingID),
@@ -1347,6 +1479,34 @@ func (s *Store) InsertDebtNotice(_ context.Context, orgID *int64, cmd applicatio
 		}
 	}
 
+	if resolvedOrgID > 0 && strings.TrimSpace(cmd.IdempotencyKey) != "" {
+		idemKey := fmt.Sprintf("%d:%s", resolvedOrgID, strings.TrimSpace(cmd.IdempotencyKey))
+		if existingID, ok := s.debtNoticeIdem[idemKey]; ok {
+			for _, n := range s.debtNotices {
+				if n.ID == existingID && n.OrgID == resolvedOrgID {
+					return cloneDebtNotice(n), nil
+				}
+			}
+		}
+	}
+
+	reqInvSet := make(map[int64]bool, len(cmd.InvoiceIDs))
+	for _, invID := range cmd.InvoiceIDs {
+		reqInvSet[invID] = true
+	}
+	for _, existing := range s.debtNotices {
+		if existing.OrgID != resolvedOrgID || existing.UserID != cmd.UserID {
+			continue
+		}
+		if existing.Status == application.DebtNoticeStatusPending || existing.Status == application.DebtNoticeStatusSent || existing.Status == application.DebtNoticeStatusCut {
+			for _, existingInvID := range existing.InvoiceIDs {
+				if reqInvSet[existingInvID] {
+					return application.DebtNotice{}, fmt.Errorf("%w: an active debt notice already exists for one or more selected invoices", application.ErrConflict)
+				}
+			}
+		}
+	}
+
 	seq := s.nextDebtSeq
 	s.nextDebtSeq++
 	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", seq)
@@ -1367,8 +1527,12 @@ func (s *Store) InsertDebtNotice(_ context.Context, orgID *int64, cmd applicatio
 		Status:             application.DebtNoticeStatusSent,
 		NoticeSentAt:       now,
 		CreatedAt:          now,
+		Version:            1,
 	}
 	s.debtNotices = append([]application.DebtNotice{notice}, s.debtNotices...)
+	if strings.TrimSpace(cmd.IdempotencyKey) != "" {
+		s.debtNoticeIdem[fmt.Sprintf("%d:%s", resolvedOrgID, strings.TrimSpace(cmd.IdempotencyKey))] = id
+	}
 	return cloneDebtNotice(notice), nil
 }
 
@@ -1431,6 +1595,9 @@ func (s *Store) CutMeterByDebtNotice(_ context.Context, orgID *int64, id string,
 	if s.debtNotices[idx].Status != application.DebtNoticeStatusSent && s.debtNotices[idx].Status != application.DebtNoticeStatusPending {
 		return application.DebtNotice{}, fmt.Errorf("%w: debt notice status %q cannot be cut", application.ErrConflict, s.debtNotices[idx].Status)
 	}
+	if cmd.Version != nil && s.debtNotices[idx].Version != *cmd.Version {
+		return application.DebtNotice{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	reading := cmd.MeterReading
@@ -1443,6 +1610,7 @@ func (s *Store) CutMeterByDebtNotice(_ context.Context, orgID *int64, id string,
 	s.debtNotices[idx].CutAt = now
 	s.debtNotices[idx].CutBy = &cutBy
 	s.debtNotices[idx].CutMeterReading = &reading
+	s.debtNotices[idx].Version++
 
 	for mIdx := range s.meters {
 		if s.meters[mIdx].OrgID == noticeOrgID && s.meters[mIdx].UserID == noticeUserID {
@@ -1456,7 +1624,7 @@ func (s *Store) CutMeterByDebtNotice(_ context.Context, orgID *int64, id string,
 	return cloneDebtNotice(s.debtNotices[idx]), nil
 }
 
-func (s *Store) RestoreMeterByDebtNotice(_ context.Context, orgID *int64, id string, restoredBy int64) (application.DebtNotice, error) {
+func (s *Store) RestoreMeterByDebtNotice(_ context.Context, orgID *int64, id string, restoredBy int64, version *int64) (application.DebtNotice, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1476,6 +1644,9 @@ func (s *Store) RestoreMeterByDebtNotice(_ context.Context, orgID *int64, id str
 	}
 	if s.debtNotices[idx].Status != application.DebtNoticeStatusCut {
 		return application.DebtNotice{}, fmt.Errorf("%w: debt notice status %q cannot be restored", application.ErrConflict, s.debtNotices[idx].Status)
+	}
+	if version != nil && s.debtNotices[idx].Version != *version {
+		return application.DebtNotice{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
 	}
 
 	noticeOrgID := s.debtNotices[idx].OrgID
@@ -1502,6 +1673,7 @@ func (s *Store) RestoreMeterByDebtNotice(_ context.Context, orgID *int64, id str
 	s.debtNotices[idx].Status = application.DebtNoticeStatusRestored
 	s.debtNotices[idx].RestoredAt = now
 	s.debtNotices[idx].RestoredBy = &rb
+	s.debtNotices[idx].Version++
 
 	for mIdx := range s.meters {
 		if s.meters[mIdx].OrgID == noticeOrgID && s.meters[mIdx].UserID == noticeUserID {
@@ -1516,6 +1688,17 @@ func (s *Store) RestoreMeterByDebtNotice(_ context.Context, orgID *int64, id str
 func (s *Store) InsertIncident(_ context.Context, orgID int64, reporterUserID int64, cmd application.CreateIncidentCommand) (application.Incident, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if strings.TrimSpace(cmd.IdempotencyKey) != "" {
+		idemKey := fmt.Sprintf("%d:%s", orgID, strings.TrimSpace(cmd.IdempotencyKey))
+		if existingID, ok := s.incidentIdem[idemKey]; ok {
+			for _, inc := range s.incidents {
+				if inc.ID == existingID && inc.OrgID == orgID {
+					return inc, nil
+				}
+			}
+		}
+	}
 
 	seq := s.nextIncidentSeq
 	s.nextIncidentSeq++
@@ -1552,8 +1735,12 @@ func (s *Store) InsertIncident(_ context.Context, orgID int64, reporterUserID in
 		PhotoURL:       strings.TrimSpace(cmd.PhotoURL),
 		Status:         application.IncidentStatusOpen,
 		CreatedAt:      now,
+		Version:        1,
 	}
 	s.incidents = append([]application.Incident{inc}, s.incidents...)
+	if strings.TrimSpace(cmd.IdempotencyKey) != "" {
+		s.incidentIdem[fmt.Sprintf("%d:%s", orgID, strings.TrimSpace(cmd.IdempotencyKey))] = id
+	}
 	return inc, nil
 }
 
@@ -1622,7 +1809,7 @@ func (s *Store) FindIncidentByID(_ context.Context, orgID *int64, id string) (ap
 	return application.Incident{}, fmt.Errorf("%w: incident not found", application.ErrNotFound)
 }
 
-func (s *Store) AssignIncident(_ context.Context, orgID *int64, id string, staffID int64) (application.Incident, error) {
+func (s *Store) AssignIncident(_ context.Context, orgID *int64, id string, staffID int64, version *int64) (application.Incident, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1644,6 +1831,9 @@ func (s *Store) AssignIncident(_ context.Context, orgID *int64, id string, staff
 	cur := &s.incidents[idx]
 	if cur.Status != application.IncidentStatusOpen && cur.Status != application.IncidentStatusInProgress {
 		return application.Incident{}, fmt.Errorf("%w: incident status %q cannot be assigned", application.ErrBadRequest, cur.Status)
+	}
+	if version != nil && cur.Version != *version {
+		return application.Incident{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
 	}
 
 	staffExists := false
@@ -1670,10 +1860,11 @@ func (s *Store) AssignIncident(_ context.Context, orgID *int64, id string, staff
 	cur.Status = application.IncidentStatusInProgress
 	cur.AssignedTo = &sid
 	cur.AssignedAt = time.Now().UTC().Format(time.RFC3339)
+	cur.Version++
 	return *cur, nil
 }
 
-func (s *Store) ResolveIncident(_ context.Context, orgID *int64, id string, resolutionNote string) (application.Incident, error) {
+func (s *Store) ResolveIncident(_ context.Context, orgID *int64, id string, resolutionNote string, version *int64) (application.Incident, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1696,10 +1887,14 @@ func (s *Store) ResolveIncident(_ context.Context, orgID *int64, id string, reso
 	if cur.Status != application.IncidentStatusInProgress {
 		return application.Incident{}, fmt.Errorf("%w: incident status %q must be in_progress to resolve", application.ErrBadRequest, cur.Status)
 	}
+	if version != nil && cur.Version != *version {
+		return application.Incident{}, fmt.Errorf("%w: record was modified by another screen; please refresh", application.ErrConflict)
+	}
 
 	cur.Status = application.IncidentStatusResolved
 	cur.ResolvedAt = time.Now().UTC().Format(time.RFC3339)
 	cur.ResolutionNote = strings.TrimSpace(resolutionNote)
+	cur.Version++
 	return *cur, nil
 }
 

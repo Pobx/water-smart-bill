@@ -307,6 +307,7 @@ build_payload() {
       local live="${LIVE_URL:-https://staging.api.wsbill.tech/healthz}"
       local summary="${SMOKE_SUMMARY:-All staging post-deploy smoke checks passed}"
       local art_note="${ARTIFACTS_NOTE:-Artifacts attached in GitHub Actions run}"
+      local artifact_url="${ARTIFACT_URL:-${PIPELINE_URL}#artifacts}"
       jq -n \
         --arg text "[SUCCESS] Staging Post-Deploy Smoke Test Passed: ${svc} (${ENV_NAME})" \
         --arg svc "$svc" \
@@ -317,6 +318,7 @@ build_payload() {
         --arg art_note "$art_note" \
         --arg commit_ctx "Commit: <${COMMIT_URL}|${SHORT_SHA}> — ${MSG_CLEAN}" \
         --arg pipeline "$PIPELINE_URL" \
+        --arg artifact_url "$artifact_url" \
         --arg live "$live" \
         '{
           text: $text,
@@ -333,7 +335,8 @@ build_payload() {
               { type: "section", text: { type: "mrkdwn", text: ("*Checks Summary:*\n" + $summary + "\n*Evidence:* " + $art_note) } },
               { type: "context", elements: [{ type: "mrkdwn", text: $commit_ctx }] },
               { type: "actions", elements: [
-                { type: "button", text: { type: "plain_text", text: "View Pipeline & Artifacts" }, url: $pipeline },
+                { type: "button", style: "primary", text: { type: "plain_text", text: "View Evidence Artifacts" }, url: $artifact_url },
+                { type: "button", text: { type: "plain_text", text: "View Pipeline" }, url: $pipeline },
                 { type: "button", text: { type: "plain_text", text: "Live Endpoint" }, url: $live }
               ]}
             ]
@@ -345,6 +348,7 @@ build_payload() {
       local svc="${SERVICE_NAME:-water-smart-bill-staging}"
       local stage="${FAILED_STAGE:-Post-Deploy Smoke / Playwright E2E}"
       local art_note="${ARTIFACTS_NOTE:-Check GitHub Actions artifacts for screenshots/videos}"
+      local artifact_url="${ARTIFACT_URL:-${PIPELINE_URL}#artifacts}"
       jq -n \
         --arg text "[FAILED] Staging Post-Deploy Smoke Test Failed: ${svc} (${ENV_NAME})" \
         --arg svc "$svc" \
@@ -356,6 +360,7 @@ build_payload() {
         --arg err "$ERR_SNIPPET" \
         --arg commit_ctx "Commit: <${COMMIT_URL}|${SHORT_SHA}> — ${MSG_CLEAN}" \
         --arg pipeline "$PIPELINE_URL" \
+        --arg artifact_url "$artifact_url" \
         '{
           text: $text,
           attachments: [{
@@ -373,7 +378,8 @@ build_payload() {
               { type: "section", text: { type: "mrkdwn", text: ("*Error Details:*\n```" + $err + "```") } },
               { type: "context", elements: [{ type: "mrkdwn", text: $commit_ctx }] },
               { type: "actions", elements: [
-                { type: "button", style: "danger", text: { type: "plain_text", text: "View Logs & Artifacts" }, url: $pipeline }
+                { type: "button", style: "danger", text: { type: "plain_text", text: "View Evidence Artifacts" }, url: $artifact_url },
+                { type: "button", text: { type: "plain_text", text: "View Logs" }, url: $pipeline }
               ]}
             ]
           }]

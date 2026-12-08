@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import type { WaterInvoiceItem } from '@/shared/types/waterSmartBill'
+import { isConflictError } from '@/shared/api/httpClient'
+import { broadcastDomainChange, useCrossTabSync } from '@/shared/sync/crossTabSync'
 import { financeCashierApi, type CollectionSummaryReport } from './financeCashierApi'
 
 export interface UseFinanceCashierOptions {
@@ -60,6 +62,10 @@ export function useFinanceCashier(options?: string | UseFinanceCashierOptions) {
   useEffect(() => {
     loadData()
   }, [loadData])
+
+  useCrossTabSync(['invoices', 'readings'], () => {
+    void loadData()
+  }, Boolean(token))
 
   // Derive report locally if API report is not loaded yet
   const derivedReport: CollectionSummaryReport = useMemo(() => {
@@ -157,26 +163,28 @@ export function useFinanceCashier(options?: string | UseFinanceCashierOptions) {
   }, [cashTendered, paymentMethod, selectedInvoiceForPayment])
 
   const handleConfirmPayment = async () => {
-    if (!selectedInvoiceForPayment) return
+    if (!selectedInvoiceForPayment || isProcessing) return
     setIsProcessing(true)
     setMessage(null)
 
     try {
-      const updated = await financeCashierApi.payInvoice(
-        selectedInvoiceForPayment.id,
-        paymentMethod,
-        token
-      ).catch(() => {
-        // Fallback for offline / unit test demo
-        const fallback: WaterInvoiceItem = {
+      let updated: WaterInvoiceItem
+      if (token) {
+        updated = await financeCashierApi.payInvoice(
+          selectedInvoiceForPayment.id,
+          paymentMethod,
+          token
+        )
+      } else {
+        // Offline / unauthenticated unit test demo fallback (never used when authenticated)
+        updated = {
           ...selectedInvoiceForPayment,
           status: 'paid',
           payment_method: paymentMethod,
           paid_at: new Date().toLocaleString('th-TH'),
           receipt_no: `RC-${new Date().getFullYear() + 543}${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(selectedInvoiceForPayment.id).padStart(4, '0')}`,
         }
-        return fallback
-      })
+      }
 
       setInvoices((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item))
@@ -189,12 +197,23 @@ export function useFinanceCashier(options?: string | UseFinanceCashierOptions) {
       })
       handleClosePayment()
       setReceiptModalInvoice(updated)
+      broadcastDomainChange('invoices')
+      broadcastDomainChange('debt_notices')
       await loadData()
     } catch (err) {
-      setMessage({
-        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการรับชำระเงิน',
-        type: 'error',
-      })
+      if (isConflictError(err)) {
+        setMessage({
+          text: 'บิลนี้ถูกชำระเงินแล้วจากหน้าจออื่น ระบบได้อัปเดตข้อมูลล่าสุดแล้ว',
+          type: 'error',
+        })
+        handleClosePayment()
+        await loadData()
+      } else {
+        setMessage({
+          text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการรับชำระเงิน',
+          type: 'error',
+        })
+      }
     } finally {
       setIsProcessing(false)
     }

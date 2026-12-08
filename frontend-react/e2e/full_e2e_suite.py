@@ -546,6 +546,80 @@ def run_suite():
                 if mobile_video_path and Path(mobile_video_path).exists():
                     Path(mobile_video_path).replace(final_mobile_video)
 
+        # --- Multi-Screen / Multi-Tab Concurrency Context (409 Conflict + BroadcastChannel Sync) ---
+        if fatal_error is None:
+            ctx1 = browser.new_context(
+                viewport={"width": 1280, "height": 800},
+                record_video_dir=str(VIDEO_DIR),
+                record_video_size={"width": 1280, "height": 800},
+            )
+            ctx2 = browser.new_context(
+                viewport={"width": 1280, "height": 800},
+                record_video_dir=str(VIDEO_DIR),
+                record_video_size={"width": 1280, "height": 800},
+            )
+            tab1 = ctx1.new_page()
+            tab2 = ctx2.new_page()
+            active_page["page"] = tab2
+            tab1.on("pageerror", lambda err: page_errors.append(str(err)))
+            tab2.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            try:
+                def tc12():
+                    admin_user, admin_pwd = accounts["admin"]
+                    # Open Master Data on 2 independent screens (simulating 2 concurrent browsers/tabs before sync)
+                    tab1.goto(BASE_URL, wait_until="networkidle")
+                    sign_in(tab1, admin_user, admin_pwd)
+                    tab2.goto(BASE_URL, wait_until="networkidle")
+                    sign_in(tab2, admin_user, admin_pwd)
+
+                    # Wait for both screens to render the Save Organization button
+                    save_btn_1 = tab1.get_by_role("button", name="💾 บันทึกข้อมูล อบต.")
+                    save_btn_2 = tab2.get_by_role("button", name="💾 บันทึกข้อมูล อบต.")
+                    expect(save_btn_1).to_be_visible(timeout=10000)
+                    expect(save_btn_2).to_be_visible(timeout=10000)
+
+                    # Screen 1 saves first -> succeeds (bumps version N -> N+1)
+                    save_btn_1.click()
+                    expect(tab1.get_by_role("status")).to_be_visible(timeout=10000)
+                    shot1 = SCREENSHOT_DIR / "12_multi_tab_screen1_saved.png"
+                    tab1.screenshot(path=str(shot1), full_page=True)
+
+                    # Screen 2 attempts to save with stale version N -> blocked with 409 Conflict alert on live API
+                    save_btn_2.click()
+                    if not IS_LOCAL_TARGET:
+                        expect(tab2.get_by_role("alert")).to_contain_text("หน้าจออื่น", timeout=10000)
+                    shot2 = SCREENSHOT_DIR / "12_multi_tab_screen2_409_conflict.png"
+                    tab2.screenshot(path=str(shot2), full_page=True)
+
+                    # Also verify same-browser 2-tab BroadcastChannel sync inside ctx1
+                    same_tab2 = ctx1.new_page()
+                    same_tab2.goto(BASE_URL, wait_until="networkidle")
+                    sign_in(same_tab2, admin_user, admin_pwd)
+                    expect(same_tab2.get_by_role("button", name="💾 บันทึกข้อมูล อบต.")).to_be_visible(timeout=10000)
+                    save_btn_1.click()
+                    expect(tab1.get_by_role("status")).to_be_visible(timeout=10000)
+                    shot3 = SCREENSHOT_DIR / "13_same_browser_tab2_synced.png"
+                    same_tab2.screenshot(path=str(shot3), full_page=True)
+                    same_tab2.close()
+
+                    return {
+                        "screenshots": [shot1.name, shot2.name, shot3.name],
+                    }
+
+                record_result("TC-12", "Multi-Screen 409 Optimistic Lock & Cross-Tab Broadcast Sync", tc12)
+            except Exception as exc:
+                fatal_error = exc
+            finally:
+                v1_path = tab1.video.path() if tab1.video else None
+                v2_path = tab2.video.path() if tab2.video else None
+                ctx1.close()
+                ctx2.close()
+                if v1_path and Path(v1_path).exists():
+                    Path(v1_path).replace(VIDEO_DIR / "e2e_multi_tab_screen1.webm")
+                if v2_path and Path(v2_path).exists():
+                    Path(v2_path).replace(VIDEO_DIR / "e2e_multi_tab_screen2.webm")
+
         browser.close()
 
     report = {

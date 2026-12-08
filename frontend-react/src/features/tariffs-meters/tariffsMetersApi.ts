@@ -7,6 +7,7 @@ export interface RateConfigPayload {
   reserve_fee: number
   vat: number
   tiers: RateTier[]
+  version?: number
 }
 
 export const tariffsMetersApi = {

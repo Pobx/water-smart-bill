@@ -95,14 +95,16 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: ข้อมูล อบต.
+          description: ข้อมูล อบต. (รวมฟิลด์ `version` สำหรับ Optimistic Locking)
     post:
-      summary: บันทึก/แก้ไขข้อมูล อบต.
+      summary: บันทึก/แก้ไขข้อมูล อบต. (รองรับ Optimistic Locking ผ่านฟิลด์ `version`)
       security:
         - bearerAuth: []
       responses:
         '200':
           description: บันทึกข้อมูล อบต. สำเร็จ
+        '409':
+          description: Conflict — ข้อมูล อบต. ถูกแก้ไขจากแท็บหรือหน้าจออื่นแล้ว (`version` ไม่ตรง)
   /api/v1/locations/tambons:
     get:
       summary: ดึงข้อมูลจังหวัด อำเภอ และตำบล
@@ -126,6 +128,8 @@ paths:
       responses:
         '201':
           description: สร้างหมู่บ้านสำเร็จ
+        '409':
+          description: Conflict — ชื่อหมู่บ้านซ้ำภายในองค์กรเดียวกัน
   /api/v1/users:
     get:
       summary: ดึงข้อมูลเจ้าของบ้านและบ้านเลขที่ (พร้อม Default Avatar อัตโนมัติ)
@@ -175,12 +179,14 @@ paths:
         '200':
           description: ตารางอัตราค่าน้ำ
     post:
-      summary: บันทึกตารางอัตราค่าน้ำและค่าธรรมเนียม
+      summary: บันทึกตารางอัตราค่าน้ำและค่าธรรมเนียม (รองรับ Optimistic Locking ผ่านฟิลด์ `version`)
       security:
         - bearerAuth: []
       responses:
         '200':
           description: บันทึกสำเร็จ
+        '409':
+          description: Conflict — ตารางอัตราค่าน้ำถูกแก้ไขจากแท็บหรือหน้าจออื่นแล้ว (`version` ไม่ตรง)
   /api/v1/tabwater/periods:
     get:
       summary: ดึงรายการงวดบิลประจำเดือน
@@ -196,6 +202,8 @@ paths:
       responses:
         '201':
           description: เปิดงวดบิลสำเร็จ
+        '409':
+          description: Conflict — งวดบิลประจำเดือนนี้ถูกเปิดไว้แล้วภายในองค์กรเดียวกัน
   /api/v1/tabwater/meters:
     get:
       summary: ดึงทะเบียนมิเตอร์น้ำประปา
@@ -244,13 +252,61 @@ paths:
         '200':
           description: ผลลัพธ์การอ่านเลขมิเตอร์
   /api/v1/tabwater/readings:
+    get:
+      summary: ดึงรายการมิเตอร์ที่บันทึกแล้วหรือยังไม่บันทึกตามรอบบิลและเส้นทาง (Staff/Admin)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: period_id
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [recorded, pending]
+        - name: route_id
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'รายการสถานะการจดมิเตอร์ (`{"items": [...]}`)'
+        '400':
+          description: พารามิเตอร์ไม่ถูกต้อง
     post:
-      summary: บันทึกเลขมิเตอร์น้ำ คำนวณค่าน้ำ และออกใบแจ้งหนี้
+      summary: บันทึกเลขมิเตอร์น้ำ คำนวณค่าน้ำ และออกใบแจ้งหนี้ (ป้องกันการบันทึกซ้ำต่อมิเตอร์และรอบบิล)
       security:
         - bearerAuth: []
       responses:
         '201':
           description: ออกใบแจ้งหนี้สำเร็จ
+        '409':
+          description: Conflict (`DUPLICATE_PERIOD_READING`) — มิเตอร์นี้ถูกบันทึกเลขในรอบบิลนี้แล้วจากแท็บหรือเครื่องอื่น
+  /api/v1/tabwater/readings/{id}:
+    put:
+      summary: แก้ไขเลขมิเตอร์น้ำของใบแจ้งหนี้ที่ยังไม่ชำระเงิน (รองรับ Optimistic Locking ผ่านฟิลด์ `version`)
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: แก้ไขเลขมิเตอร์และคำนวณยอดค่าน้ำใหม่สำเร็จ
+        '400':
+          description: ข้อมูลเลขมิเตอร์ไม่ถูกต้อง
+        '404':
+          description: ไม่พบใบแจ้งหนี้
+        '409':
+          description: Conflict — ใบแจ้งหนี้ถูกแก้ไขโดยแท็บ/หน้าจออื่นแล้ว (`version` ไม่ตรง) หรือถูกชำระเงินไปแล้ว
   /api/v1/tabwater/readings/sync:
     post:
       summary: ซิงค์ข้อมูลการจดมิเตอร์แบบ Batch จากโหมด Offline (Idempotent)
@@ -281,6 +337,8 @@ paths:
       responses:
         '200':
           description: ชำระเงินสำเร็จ
+        '409':
+          description: Conflict — ใบแจ้งหนี้ถูกชำระเงินไปแล้วจากแท็บหรือหน้าจออื่น (Atomic `status = 'init'` / `version` check)
   /api/v1/liff/bills:
     get:
       summary: สำหรับเจ้าของบ้านดูข้อมูลค่าน้ำและประวัติการชำระเงินผ่าน LINE LIFF
@@ -349,36 +407,9 @@ paths:
             type: integer
       responses:
         '200':
-          description: รายการเส้นทางจดมิเตอร์ (`{"items": [...]}`)
+          description: 'รายการเส้นทางจดมิเตอร์ (`{"items": [...]}`)'
         '403':
           description: Forbidden
-  /api/v1/tabwater/readings:
-    get:
-      summary: ดึงรายการมิเตอร์ที่บันทึกแล้วหรือยังไม่บันทึกตามรอบบิลและเส้นทาง (Staff/Admin)
-      security:
-        - bearerAuth: []
-      parameters:
-        - name: period_id
-          in: query
-          required: false
-          schema:
-            type: integer
-        - name: status
-          in: query
-          required: false
-          schema:
-            type: string
-            enum: [recorded, pending]
-        - name: route_id
-          in: query
-          required: false
-          schema:
-            type: integer
-      responses:
-        '200':
-          description: รายการสถานะการจดมิเตอร์ (`{"items": [...]}`)
-        '400':
-          description: พารามิเตอร์ไม่ถูกต้อง
   /api/v1/tabwater/readings/photo:
     post:
       summary: อัปโหลดรูปถ่ายหน้าปัดมิเตอร์น้ำ (multipart/form-data, JPG/PNG/WebP ≤ 5MB, Staff/Admin)
@@ -410,7 +441,7 @@ paths:
         '403':
           description: Forbidden (Admin only)
         '409':
-          description: งวดบิลปิดแล้วไม่สามารถแก้ไขได้
+          description: Conflict — งวดบิลปิดแล้ว หรือข้อมูลถูกแก้ไขจากแท็บ/หน้าจออื่นแล้ว (`version` ไม่ตรง)
   /api/v1/users/{id}/outstanding:
     get:
       summary: ดึงใบแจ้งหนี้ค้างชำระทั้งหมดและยอดรวมของผู้ใช้น้ำ (Finance/Admin)
@@ -456,19 +487,26 @@ paths:
             type: integer
       responses:
         '200':
-          description: รายการใบแจ้งเตือนหนี้ (`{"items": [...]}`)
+          description: 'รายการใบแจ้งเตือนหนี้ (`{"items": [...]}`)'
     post:
-      summary: ออกใบแจ้งเตือนหนี้ค้างชำระ (Admin เท่านั้น)
+      summary: ออกใบแจ้งเตือนหนี้ค้างชำระ (Admin เท่านั้น, รองรับ `Idempotency-Key` Header)
       security:
         - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+          description: คีย์ป้องกันการสร้างใบแจ้งเตือนซ้ำจากการกดซ้ำหรือ 2 แท็บ
       responses:
         '201':
-          description: สร้างใบแจ้งเตือนหนี้สำเร็จ
+          description: สร้างใบแจ้งเตือนหนี้สำเร็จ (หรือคืนรายการเดิมเมื่อ `Idempotency-Key` ซ้ำ)
         '403':
           description: Forbidden (Admin only)
   /api/v1/debt-notices/{id}/cut:
     patch:
-      summary: บันทึกการตัดมิเตอร์พร้อมเลขมิเตอร์ล่าสุด (Staff/Admin)
+      summary: บันทึกการตัดมิเตอร์พร้อมเลขมิเตอร์ล่าสุด (Staff/Admin, รองรับ Optimistic Locking `version`)
       security:
         - bearerAuth: []
       parameters:
@@ -483,9 +521,11 @@ paths:
           description: ตัดมิเตอร์และอัปเดตสถานะเป็น disconnected สำเร็จ
         '404':
           description: ไม่พบใบแจ้งเตือนหนี้
+        '409':
+          description: Conflict — ใบแจ้งเตือนหนี้ถูกอัปเดตจากแท็บหรือหน้าจออื่นแล้ว (`version` ไม่ตรง)
   /api/v1/debt-notices/{id}/restore:
     patch:
-      summary: บันทึกการเปิดมิเตอร์คืนหลังชำระหนี้ครบถ้วน (Staff/Admin)
+      summary: บันทึกการเปิดมิเตอร์คืนหลังชำระหนี้ครบถ้วน (Staff/Admin, รองรับ Optimistic Locking `version`)
       security:
         - bearerAuth: []
       parameters:
@@ -500,6 +540,8 @@ paths:
           description: เปิดมิเตอร์คืนสำเร็จ
         '400':
           description: ยังมียอดค้างชำระ (outstanding balance remaining)
+        '409':
+          description: Conflict — ใบแจ้งเตือนหนี้ถูกอัปเดตจากแท็บหรือหน้าจออื่นแล้ว (`version` ไม่ตรง)
   /api/v1/users/{user_id}/debt-notices:
     get:
       summary: ดึงรายการใบแจ้งเตือนหนี้ของผู้ใช้น้ำ (Resident เห็นเฉพาะของตนเอง)
@@ -513,7 +555,7 @@ paths:
             type: integer
       responses:
         '200':
-          description: รายการใบแจ้งเตือนหนี้ของผู้ใช้น้ำ (`{"items": [...]}`)
+          description: 'รายการใบแจ้งเตือนหนี้ของผู้ใช้น้ำ (`{"items": [...]}`)'
         '403':
           description: Forbidden
   /api/v1/incidents:
@@ -535,14 +577,21 @@ paths:
             type: integer
       responses:
         '200':
-          description: รายการแจ้งเหตุ (`{"items": [...]}`)
+          description: 'รายการแจ้งเหตุ (`{"items": [...]}`)'
     post:
-      summary: แจ้งเหตุขัดข้องพร้อมพิกัด GPS (optional) และรูปถ่าย (multipart/form-data)
+      summary: แจ้งเหตุขัดข้องพร้อมพิกัด GPS (optional) และรูปถ่าย (multipart/form-data, รองรับ `Idempotency-Key` Header)
       security:
         - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+          description: คีย์ป้องกันการแจ้งเหตุซ้ำจากการกดซ้ำหรือ 2 แท็บ
       responses:
         '201':
-          description: สร้างใบแจ้งเหตุสำเร็จ
+          description: สร้างใบแจ้งเหตุสำเร็จ (หรือคืนรายการเดิมเมื่อ `Idempotency-Key` ซ้ำ)
         '400':
           description: ประเภทไฟล์หรือข้อมูลไม่ถูกต้อง
   /api/v1/incidents/my:
@@ -552,7 +601,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: รายการแจ้งเหตุของผู้ใช้งานปัจจุบัน (`{"items": [...]}`)
+          description: 'รายการแจ้งเหตุของผู้ใช้งานปัจจุบัน (`{"items": [...]}`)'
         '403':
           description: Forbidden
   /api/v1/incidents/{id}:
@@ -574,7 +623,7 @@ paths:
           description: ไม่พบใบแจ้งเหตุ
   /api/v1/incidents/{id}/assign:
     patch:
-      summary: รับงานแก้ไขเหตุขัดข้อง (Staff/Admin ภายในองค์กรเดียวกัน)
+      summary: รับงานแก้ไขเหตุขัดข้อง (Staff/Admin ภายในองค์กรเดียวกัน, รองรับ Optimistic Locking `version`)
       security:
         - bearerAuth: []
       parameters:
@@ -589,9 +638,11 @@ paths:
           description: มอบหมายงานสำเร็จ
         '400':
           description: staff_id ไม่อยู่ในองค์กรหรือสถานะไม่ถูกต้อง
+        '409':
+          description: Conflict — ใบแจ้งเหตุถูกแก้ไขจากแท็บหรือหน้าจออื่นแล้ว (`version` ไม่ตรง)
   /api/v1/incidents/{id}/resolve:
     patch:
-      summary: ปิดงานแก้ไขเหตุขัดข้องพร้อมบันทึกผล (Staff/Admin)
+      summary: ปิดงานแก้ไขเหตุขัดข้องพร้อมบันทึกผล (Staff/Admin, รองรับ Optimistic Locking `version`)
       security:
         - bearerAuth: []
       parameters:
@@ -606,3 +657,5 @@ paths:
           description: ปิดงานสำเร็จ
         '400':
           description: สถานะไม่ถูกต้องหรือไม่ได้ระบุ resolution_note
+        '409':
+          description: Conflict — ใบแจ้งเหตุถูกแก้ไขจากแท็บหรือหน้าจออื่นแล้ว (`version` ไม่ตรง)

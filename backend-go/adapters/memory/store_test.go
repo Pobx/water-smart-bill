@@ -127,9 +127,9 @@ func TestStore_OrgIsolation(t *testing.T) {
 	inv1, err := s.RecordMeterReading(ctx, 1, 1, application.RecordMeterReadingCommand{
 		ClientReadingID: "shared-client-id-1",
 		InvoiceNo:       "INV-ORG1-SHARED",
-		MeterID:         1,
+		MeterID:         2,
 		PeriodID:        1,
-		CurrentMeter:    130,
+		CurrentMeter:    100,
 	})
 	if err != nil {
 		t.Fatalf("org 1 RecordMeterReading with same ClientReadingID as org 2 failed: %v", err)
@@ -212,9 +212,9 @@ func TestStore_RecordMeterReading_AuthoritativeRatesAndActivePeriod(t *testing.T
 	// Client-supplied ReserveFee/VatPercent must NOT override org config (10.0 / 7.0)
 	inv, err := s.RecordMeterReading(ctx, 1, 1, application.RecordMeterReadingCommand{
 		InvoiceNo:    "INV-AUTH-RATE-1",
-		MeterID:      1,
+		MeterID:      2,
 		PeriodID:     1,
-		CurrentMeter: 135, // 15 units
+		CurrentMeter: 100, // 15 units (85 -> 100)
 		ReserveFee:   0.01,
 		VatPercent:   0.01,
 	})

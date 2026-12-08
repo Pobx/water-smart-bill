@@ -1,12 +1,15 @@
-import React, { useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
+import { isConflictError } from '@/shared/api/httpClient'
+import { broadcastDomainChange, useCrossTabSync } from '@/shared/sync/crossTabSync'
 import {
   makeDefaultAvatarDataUri,
   type Homeowner,
   type OrganizationInfo,
   type VillageZone,
 } from '@/shared/types/waterSmartBill'
+import { masterDataApi } from './masterDataApi'
 
-export function useMasterData() {
+export function useMasterData(token?: string) {
   const [orgInfo, setOrgInfo] = useState<OrganizationInfo>({
     org_code: 'HSG1',
     org_name: 'องค์การบริหารส่วนตำบลห้องแซง',
@@ -18,6 +21,91 @@ export function useMasterData() {
     dept_name: 'กองการประปา อบต.ห้องแซง',
     vat: 7,
   })
+  const [isSavingOrg, setIsSavingOrg] = useState(false)
+  const [masterError, setMasterError] = useState<string | null>(null)
+  const [masterSuccess, setMasterSuccess] = useState<string | null>(null)
+
+  const loadOrganization = useCallback(async () => {
+    if (!token) return
+    try {
+      const remote = await masterDataApi.getOrganization(token)
+      if (!remote) return
+      setOrgInfo((prev) => ({
+        ...prev,
+        org_code: remote.org_code || prev.org_code,
+        org_name: remote.org_name || prev.org_name,
+        tambon_name: remote.tambon_name || prev.tambon_name,
+        district_name: remote.district_name || prev.district_name,
+        province_name: remote.province_name || prev.province_name,
+        zipcode: remote.org_zipcode || prev.zipcode,
+        phone: remote.org_phone || prev.phone,
+        dept_name: remote.org_dept_name || prev.dept_name,
+        org_logo_img: remote.org_logo_img ?? prev.org_logo_img,
+        vat: typeof remote.vat === 'number' ? remote.vat : prev.vat,
+        qr_payment_mode: remote.qr_payment_mode ?? prev.qr_payment_mode,
+        qr_biller_id: remote.qr_biller_id ?? prev.qr_biller_id,
+        qr_promptpay_id: remote.qr_promptpay_id ?? prev.qr_promptpay_id,
+        qr_merchant_name: remote.qr_merchant_name ?? prev.qr_merchant_name,
+        payment_due_days: remote.payment_due_days ?? prev.payment_due_days,
+        version: remote.version ?? prev.version,
+      }))
+    } catch {
+      // Keep local defaults when offline or in unit tests
+    }
+  }, [token])
+
+  useEffect(() => {
+    void loadOrganization()
+  }, [loadOrganization])
+
+  useCrossTabSync(['master_data', 'rate_config'], () => {
+    void loadOrganization()
+  }, Boolean(token))
+
+  async function handleSaveOrganization() {
+    if (isSavingOrg) return
+    setIsSavingOrg(true)
+    setMasterError(null)
+    setMasterSuccess(null)
+    try {
+      if (token) {
+        const updated = await masterDataApi.upsertOrganization(
+          {
+            org_code: orgInfo.org_code,
+            org_name: orgInfo.org_name,
+            org_zipcode: orgInfo.zipcode,
+            org_phone: orgInfo.phone,
+            org_dept_name: orgInfo.dept_name,
+            org_logo_img: orgInfo.org_logo_img,
+            vat: orgInfo.vat,
+            qr_payment_mode: orgInfo.qr_payment_mode,
+            qr_biller_id: orgInfo.qr_biller_id,
+            qr_promptpay_id: orgInfo.qr_promptpay_id,
+            qr_merchant_name: orgInfo.qr_merchant_name,
+            payment_due_days: orgInfo.payment_due_days,
+            version: orgInfo.version,
+          },
+          token,
+        )
+        setOrgInfo((prev) => ({
+          ...prev,
+          org_name: updated.org_name || prev.org_name,
+          version: updated.version ?? prev.version,
+        }))
+        broadcastDomainChange('master_data')
+      }
+      setMasterSuccess('บันทึกข้อมูล อบต. สำเร็จ')
+    } catch (err) {
+      if (isConflictError(err)) {
+        setMasterError('ข้อมูล อบต. ถูกแก้ไขโดยหน้าจออื่น ระบบได้โหลดข้อมูลล่าสุดแล้ว')
+        await loadOrganization()
+      } else {
+        setMasterError(err instanceof Error ? err.message : 'ไม่สามารถบันทึกข้อมูล อบต. ได้')
+      }
+    } finally {
+      setIsSavingOrg(false)
+    }
+  }
 
   const [zones, setZones] = useState<VillageZone[]>([
     { id: 1, moo_no: 1, zone_name: 'หมู่ที่ 1 บ้านห้องแซงเหนือ', tambon_name: 'ห้องแซง', subzone_name: 'สายจดที่ 1 (คุ้มวัดเหนือ)' },
@@ -117,6 +205,10 @@ export function useMasterData() {
   return {
     orgInfo,
     setOrgInfo,
+    isSavingOrg,
+    masterError,
+    masterSuccess,
+    handleSaveOrganization,
     zones,
     newZoneMoo,
     setNewZoneMoo,

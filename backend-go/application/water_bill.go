@@ -54,6 +54,7 @@ type Organization struct {
 	QrPromptpayID     string  `json:"qr_promptpay_id"`
 	QrMerchantName    string  `json:"qr_merchant_name"`
 	PaymentDueDays    int     `json:"payment_due_days"`
+	Version           int64   `json:"version"`
 }
 
 type UpsertOrganizationCommand struct {
@@ -78,6 +79,7 @@ type UpsertOrganizationCommand struct {
 	QrPromptpayID    string  `json:"qr_promptpay_id"`
 	QrMerchantName   string  `json:"qr_merchant_name"`
 	PaymentDueDays   int     `json:"payment_due_days"`
+	Version          *int64  `json:"version,omitempty"`
 }
 
 var digitsOnlyRegex = regexp.MustCompile(`^\d+$`)
@@ -176,6 +178,7 @@ type HomeownerUser struct {
 	ImageURL     string `json:"image"`
 	AvatarURL    string `json:"avatar_url"`
 	Status       string `json:"status"`
+	Version      int64  `json:"version"`
 }
 
 type CreateHomeownerCommand struct {
@@ -224,6 +227,7 @@ type MeterRateConfig struct {
 	ReserveFee    float64    `json:"reserve_fee"`
 	VatPercent    float64    `json:"vat"`
 	Tiers         []RateTier `json:"tiers"`
+	Version       int64      `json:"version"`
 }
 
 type SaveRateConfigCommand struct {
@@ -231,6 +235,7 @@ type SaveRateConfigCommand struct {
 	ReserveFee    float64    `json:"reserve_fee"`
 	VatPercent    float64    `json:"vat"`
 	Tiers         []RateTier `json:"tiers"`
+	Version       *int64     `json:"version,omitempty"`
 }
 
 func isFiniteFloat(v float64) bool {
@@ -261,6 +266,7 @@ type UpdateRateConfigCommand struct {
 	ReserveFee    float64    `json:"reserve_fee"`
 	VatPercent    float64    `json:"vat"`
 	Tiers         []RateTier `json:"tiers"`
+	Version       *int64     `json:"version,omitempty"`
 }
 
 // ValidateRateTiers validates and sorts progressive water rate tiers,
@@ -435,6 +441,7 @@ type WaterMeter struct {
 	LastMeterRecording float64       `json:"last_meter_recording"`
 	RouteID            *int64        `json:"route_id,omitempty"`
 	Arrears            []MeterArrear `json:"arrears,omitempty"`
+	Version            int64         `json:"version"`
 }
 
 type MeterArrear struct {
@@ -469,6 +476,7 @@ type MeterReadingItem struct {
 	ReadingStatus string   `json:"reading_status"`
 	InvoiceStatus string   `json:"invoice_status,omitempty"`
 	RecordedAt    string   `json:"recorded_at,omitempty"`
+	Version       int64    `json:"version,omitempty"`
 }
 
 type CreateWaterMeterCommand struct {
@@ -551,6 +559,26 @@ type WaterInvoice struct {
 	PaidAt          string  `json:"paid_at,omitempty"`
 	CashierID       int64   `json:"cashier_id,omitempty"`
 	RecordedAt      string  `json:"recorded_at"`
+	Version         int64   `json:"version"`
+}
+
+type UpdateMeterReadingCommand struct {
+	CurrentMeter  float64 `json:"current_meter"`
+	OCRText       string  `json:"ocr_text,omitempty"`
+	OCRConfidence float64 `json:"ocr_confidence,omitempty"`
+	Version       *int64  `json:"version,omitempty"`
+}
+
+func (cmd UpdateMeterReadingCommand) IsValid() (bool, error) {
+	if !isFiniteFloat(cmd.CurrentMeter) || cmd.CurrentMeter < 0 {
+		return false, fmt.Errorf("%w: current_meter must be >= 0", ErrBadRequest)
+	}
+	return true, nil
+}
+
+func (cmd UpdateMeterReadingCommand) Validate() error {
+	_, err := cmd.IsValid()
+	return err
 }
 
 type RecordMeterReadingCommand struct {
@@ -719,6 +747,7 @@ type DebtNotice struct {
 	RestoredAt         string   `json:"restored_at,omitempty"`
 	RestoredBy         *int64   `json:"restored_by,omitempty"`
 	CreatedAt          string   `json:"created_at"`
+	Version            int64    `json:"version"`
 }
 
 type DebtNoticeFilter struct {
@@ -727,9 +756,10 @@ type DebtNoticeFilter struct {
 }
 
 type CreateDebtNoticeCommand struct {
-	OrgID      *int64  `json:"org_id,omitempty"`
-	UserID     int64   `json:"user_id"`
-	InvoiceIDs []int64 `json:"invoice_ids"`
+	OrgID          *int64  `json:"org_id,omitempty"`
+	UserID         int64   `json:"user_id"`
+	InvoiceIDs     []int64 `json:"invoice_ids"`
+	IdempotencyKey string  `json:"idempotency_key,omitempty"`
 }
 
 func (cmd CreateDebtNoticeCommand) IsValid() (bool, error) {
@@ -760,6 +790,7 @@ func (cmd CreateDebtNoticeCommand) Validate() error {
 type CutMeterCommand struct {
 	MeterReading float64 `json:"meter_reading"`
 	CutBy        int64   `json:"cut_by,omitempty"`
+	Version      *int64  `json:"version,omitempty"`
 }
 
 func (cmd CutMeterCommand) IsValid() (bool, error) {
@@ -920,6 +951,7 @@ type Incident struct {
 	ResolvedAt     string   `json:"resolved_at,omitempty"`
 	ResolutionNote string   `json:"resolution_note,omitempty"`
 	CreatedAt      string   `json:"created_at"`
+	Version        int64    `json:"version"`
 }
 
 type IncidentFilter struct {
@@ -928,11 +960,12 @@ type IncidentFilter struct {
 }
 
 type CreateIncidentCommand struct {
-	IncidentType string   `json:"incident_type"`
-	Description  string   `json:"description"`
-	Lat          *float64 `json:"lat,omitempty"`
-	Lng          *float64 `json:"lng,omitempty"`
-	PhotoURL     string   `json:"photo_url,omitempty"`
+	IncidentType   string   `json:"incident_type"`
+	Description    string   `json:"description"`
+	Lat            *float64 `json:"lat,omitempty"`
+	Lng            *float64 `json:"lng,omitempty"`
+	PhotoURL       string   `json:"photo_url,omitempty"`
+	IdempotencyKey string   `json:"idempotency_key,omitempty"`
 }
 
 func (cmd CreateIncidentCommand) IsValid() (bool, error) {
@@ -961,7 +994,8 @@ func (cmd CreateIncidentCommand) Validate() error {
 }
 
 type AssignIncidentCommand struct {
-	StaffID int64 `json:"staff_id"`
+	StaffID int64  `json:"staff_id"`
+	Version *int64 `json:"version,omitempty"`
 }
 
 func (cmd AssignIncidentCommand) IsValid() (bool, error) {
@@ -978,6 +1012,7 @@ func (cmd AssignIncidentCommand) Validate() error {
 
 type ResolveIncidentCommand struct {
 	ResolutionNote string `json:"resolution_note"`
+	Version        *int64 `json:"version,omitempty"`
 }
 
 func (cmd ResolveIncidentCommand) IsValid() (bool, error) {

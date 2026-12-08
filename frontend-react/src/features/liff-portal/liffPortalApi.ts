@@ -22,6 +22,7 @@ export interface Incident {
   resolved_at?: string
   resolution_note?: string
   created_at: string
+  version?: number
 }
 
 export interface LiffPortalPayload {
@@ -39,11 +40,16 @@ export async function fetchMyDebtNotices(userId: number, token?: string): Promis
   return res.items ?? []
 }
 
-export async function submitIncident(formData: FormData, token?: string): Promise<Incident> {
+export async function submitIncident(
+  formData: FormData,
+  token?: string,
+  idempotencyKey?: string,
+): Promise<Incident> {
   return apiRequest<Incident>('/api/v1/incidents', {
     method: 'POST',
     body: formData,
     token,
+    idempotencyKey,
   })
 }
 

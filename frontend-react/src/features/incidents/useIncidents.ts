@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { isConflictError } from '@/shared/api/httpClient'
+import { broadcastDomainChange, useCrossTabSync } from '@/shared/sync/crossTabSync'
 import {
   assignIncident,
   fetchIncidentDetail,
@@ -53,6 +55,10 @@ export function useIncidents(options: UseIncidentsOptions = {}) {
     void reload()
   }, [reload])
 
+  useCrossTabSync(['incidents'], () => {
+    void reload()
+  }, Boolean(token))
+
   const getDetail = useCallback(
     async (id: string): Promise<Incident> => {
       return fetchIncidentDetail(id, token)
@@ -63,21 +69,45 @@ export function useIncidents(options: UseIncidentsOptions = {}) {
   const assign = useCallback(
     async (id: string, staffId: number): Promise<Incident> => {
       setError(null)
-      const updated = await assignIncident(id, staffId, token)
-      setIncidents((prev) => prev.map((inc) => (inc.id === updated.id ? updated : inc)))
-      return updated
+      const existing = incidents.find((inc) => inc.id === id)
+      try {
+        const updated = await assignIncident(id, staffId, token, existing?.version)
+        setIncidents((prev) => prev.map((inc) => (inc.id === updated.id ? updated : inc)))
+        broadcastDomainChange('incidents')
+        return updated
+      } catch (err) {
+        if (isConflictError(err)) {
+          const msg = 'สถานะงานแจ้งเหตุมีการเปลี่ยนแปลงจากหน้าจออื่น ระบบได้อัปเดตข้อมูลล่าสุดแล้ว'
+          setError(msg)
+          void reload()
+          throw new Error(msg)
+        }
+        throw err
+      }
     },
-    [token]
+    [token, incidents, reload]
   )
 
   const resolve = useCallback(
     async (id: string, resolutionNote: string): Promise<Incident> => {
       setError(null)
-      const updated = await resolveIncident(id, resolutionNote, token)
-      setIncidents((prev) => prev.map((inc) => (inc.id === updated.id ? updated : inc)))
-      return updated
+      const existing = incidents.find((inc) => inc.id === id)
+      try {
+        const updated = await resolveIncident(id, resolutionNote, token, existing?.version)
+        setIncidents((prev) => prev.map((inc) => (inc.id === updated.id ? updated : inc)))
+        broadcastDomainChange('incidents')
+        return updated
+      } catch (err) {
+        if (isConflictError(err)) {
+          const msg = 'สถานะงานแจ้งเหตุมีการเปลี่ยนแปลงจากหน้าจออื่น ระบบได้อัปเดตข้อมูลล่าสุดแล้ว'
+          setError(msg)
+          void reload()
+          throw new Error(msg)
+        }
+        throw err
+      }
     },
-    [token]
+    [token, incidents, reload]
   )
 
   return {

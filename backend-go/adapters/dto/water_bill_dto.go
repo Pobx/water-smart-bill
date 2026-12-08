@@ -30,6 +30,7 @@ type UpsertOrganizationDTO struct {
 	QrPromptpayID  string  `json:"qr_promptpay_id"`
 	QrMerchantName string  `json:"qr_merchant_name"`
 	PaymentDueDays int     `json:"payment_due_days"`
+	Version        *int64  `json:"version,omitempty"`
 }
 
 func NewUpsertOrganizationDTO() *UpsertOrganizationDTO {
@@ -62,6 +63,7 @@ func (d *UpsertOrganizationDTO) ConvertToEntity() (application.UpsertOrganizatio
 		QrPromptpayID:  d.QrPromptpayID,
 		QrMerchantName: d.QrMerchantName,
 		PaymentDueDays: d.PaymentDueDays,
+		Version:        d.Version,
 	}
 	if _, err := cmd.IsValid(); err != nil {
 		return application.UpsertOrganizationCommand{}, err
@@ -148,6 +150,7 @@ type SaveRateConfigDTO struct {
 	ReserveFee    float64                `json:"reserve_fee"`
 	VatPercent    float64                `json:"vat"`
 	Tiers         []application.RateTier `json:"tiers"`
+	Version       *int64                 `json:"version,omitempty"`
 }
 
 func NewSaveRateConfigDTO() *SaveRateConfigDTO {
@@ -164,6 +167,7 @@ func (d *SaveRateConfigDTO) ConvertToEntity() (application.SaveRateConfigCommand
 		ReserveFee:    d.ReserveFee,
 		VatPercent:    d.VatPercent,
 		Tiers:         d.Tiers,
+		Version:       d.Version,
 	}
 	if _, err := cmd.IsValid(); err != nil {
 		return application.SaveRateConfigCommand{}, err
@@ -188,6 +192,7 @@ type UpdateRateConfigDTO struct {
 	ReserveFee    float64             `json:"reserve_fee"`
 	VatPercent    float64             `json:"vat"`
 	Tiers         []UpdateRateTierDTO `json:"tiers"`
+	Version       *int64              `json:"version,omitempty"`
 }
 
 func NewUpdateRateConfigDTO() *UpdateRateConfigDTO {
@@ -244,6 +249,7 @@ func (d *UpdateRateConfigDTO) ConvertToEntity() (application.UpdateRateConfigCom
 		ReserveFee:    d.ReserveFee,
 		VatPercent:    d.VatPercent,
 		Tiers:         tiers,
+		Version:       d.Version,
 	}
 	if _, err := cmd.IsValid(); err != nil {
 		return application.UpdateRateConfigCommand{}, err
@@ -363,6 +369,34 @@ func (d *RecordMeterReadingDTO) ConvertToEntity() (application.RecordMeterReadin
 	return cmd, nil
 }
 
+type UpdateMeterReadingDTO struct {
+	CurrentMeter  float64 `json:"current_meter"`
+	OCRText       string  `json:"ocr_text"`
+	OCRConfidence float64 `json:"ocr_confidence"`
+	Version       *int64  `json:"version,omitempty"`
+}
+
+func NewUpdateMeterReadingDTO() *UpdateMeterReadingDTO {
+	return &UpdateMeterReadingDTO{}
+}
+
+func (d *UpdateMeterReadingDTO) Bind(c echo.Context) error {
+	return c.Bind(d)
+}
+
+func (d *UpdateMeterReadingDTO) ConvertToEntity() (application.UpdateMeterReadingCommand, error) {
+	cmd := application.UpdateMeterReadingCommand{
+		CurrentMeter:  d.CurrentMeter,
+		OCRText:       d.OCRText,
+		OCRConfidence: d.OCRConfidence,
+		Version:       d.Version,
+	}
+	if _, err := cmd.IsValid(); err != nil {
+		return application.UpdateMeterReadingCommand{}, err
+	}
+	return cmd, nil
+}
+
 type OfflineSyncBatchDTO struct {
 	Readings []RecordMeterReadingDTO `json:"readings"`
 }
@@ -455,9 +489,10 @@ func (d *BulkPaymentDTO) ConvertToEntity() (application.BulkPaymentCommand, erro
 }
 
 type CreateDebtNoticeDTO struct {
-	OrgID      *int64  `json:"org_id,omitempty"`
-	UserID     int64   `json:"user_id"`
-	InvoiceIDs []int64 `json:"invoice_ids"`
+	OrgID          *int64  `json:"org_id,omitempty"`
+	UserID         int64   `json:"user_id"`
+	InvoiceIDs     []int64 `json:"invoice_ids"`
+	IdempotencyKey string  `json:"idempotency_key,omitempty"`
 }
 
 func NewCreateDebtNoticeDTO() *CreateDebtNoticeDTO {
@@ -465,14 +500,21 @@ func NewCreateDebtNoticeDTO() *CreateDebtNoticeDTO {
 }
 
 func (d *CreateDebtNoticeDTO) Bind(c echo.Context) error {
-	return c.Bind(d)
+	if err := c.Bind(d); err != nil {
+		return err
+	}
+	if d.IdempotencyKey == "" {
+		d.IdempotencyKey = c.Request().Header.Get("Idempotency-Key")
+	}
+	return nil
 }
 
 func (d *CreateDebtNoticeDTO) ConvertToEntity() (application.CreateDebtNoticeCommand, error) {
 	cmd := application.CreateDebtNoticeCommand{
-		OrgID:      d.OrgID,
-		UserID:     d.UserID,
-		InvoiceIDs: d.InvoiceIDs,
+		OrgID:          d.OrgID,
+		UserID:         d.UserID,
+		InvoiceIDs:     d.InvoiceIDs,
+		IdempotencyKey: d.IdempotencyKey,
 	}
 	if _, err := cmd.IsValid(); err != nil {
 		return application.CreateDebtNoticeCommand{}, err
@@ -482,6 +524,7 @@ func (d *CreateDebtNoticeDTO) ConvertToEntity() (application.CreateDebtNoticeCom
 
 type CutMeterDTO struct {
 	MeterReading float64 `json:"meter_reading"`
+	Version      *int64  `json:"version,omitempty"`
 }
 
 func NewCutMeterDTO() *CutMeterDTO {
@@ -495,6 +538,7 @@ func (d *CutMeterDTO) Bind(c echo.Context) error {
 func (d *CutMeterDTO) ConvertToEntity() (application.CutMeterCommand, error) {
 	cmd := application.CutMeterCommand{
 		MeterReading: d.MeterReading,
+		Version:      d.Version,
 	}
 	if _, err := cmd.IsValid(); err != nil {
 		return application.CutMeterCommand{}, err
@@ -503,7 +547,8 @@ func (d *CutMeterDTO) ConvertToEntity() (application.CutMeterCommand, error) {
 }
 
 type AssignIncidentDTO struct {
-	StaffID int64 `json:"staff_id"`
+	StaffID int64  `json:"staff_id"`
+	Version *int64 `json:"version,omitempty"`
 }
 
 func NewAssignIncidentDTO() *AssignIncidentDTO {
@@ -517,6 +562,7 @@ func (d *AssignIncidentDTO) Bind(c echo.Context) error {
 func (d *AssignIncidentDTO) ConvertToEntity() (application.AssignIncidentCommand, error) {
 	cmd := application.AssignIncidentCommand{
 		StaffID: d.StaffID,
+		Version: d.Version,
 	}
 	if _, err := cmd.IsValid(); err != nil {
 		return application.AssignIncidentCommand{}, err
@@ -526,6 +572,7 @@ func (d *AssignIncidentDTO) ConvertToEntity() (application.AssignIncidentCommand
 
 type ResolveIncidentDTO struct {
 	ResolutionNote string `json:"resolution_note"`
+	Version        *int64 `json:"version,omitempty"`
 }
 
 func NewResolveIncidentDTO() *ResolveIncidentDTO {
@@ -539,6 +586,7 @@ func (d *ResolveIncidentDTO) Bind(c echo.Context) error {
 func (d *ResolveIncidentDTO) ConvertToEntity() (application.ResolveIncidentCommand, error) {
 	cmd := application.ResolveIncidentCommand{
 		ResolutionNote: d.ResolutionNote,
+		Version:        d.Version,
 	}
 	if _, err := cmd.IsValid(); err != nil {
 		return application.ResolveIncidentCommand{}, err
