@@ -70,6 +70,71 @@ MSG_CLEAN="$(printf '%s' "$RAW_MSG" | head -n 1 | head -c 300)"
 RAW_ERR="${ERROR_SUMMARY:-Check GitHub Actions workflow logs for full details.}"
 ERR_SNIPPET="$(printf '%s' "$RAW_ERR" | tail -n 10 | head -c 500)"
 
+# Format a pipe/comma-separated smoke summary into readable Slack mrkdwn bullets.
+# Splits on '|' and ',' only at parenthesis depth 0 so items like
+# 'jwt-claims (sub, jti, org_id, aud)' remain intact on a single bullet line.
+format_checks_summary_bullets() {
+  local raw="$1"
+  printf '%s' "$raw" | awk '
+    function trim(s) {
+      gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", s)
+      return s
+    }
+    function split_depth0(str, sep, out,    i, n, ch, depth, cur, count) {
+      count = 0
+      cur = ""
+      depth = 0
+      n = length(str)
+      for (i = 1; i <= n; i++) {
+        ch = substr(str, i, 1)
+        if (ch == "(") depth++
+        else if (ch == ")" && depth > 0) depth--
+        if (ch == sep && depth == 0) {
+          count++
+          out[count] = trim(cur)
+          cur = ""
+        } else {
+          cur = cur ch
+        }
+      }
+      if (trim(cur) != "") {
+        count++
+        out[count] = trim(cur)
+      }
+      return count
+    }
+    function emit_segment(seg,    open_pos, prefix, inner, items, m, j) {
+      seg = trim(seg)
+      if (seg == "") return
+      # Check if segment ends with "(item1, item2, ...)" at outer level
+      if (substr(seg, length(seg), 1) == ")") {
+        open_pos = index(seg, " (")
+        if (open_pos > 0) {
+          prefix = trim(substr(seg, 1, open_pos - 1))
+          inner = substr(seg, open_pos + 2, length(seg) - open_pos - 2)
+          m = split_depth0(inner, ",", items)
+          if (m > 1) {
+            printf "• *%s*\n", prefix
+            for (j = 1; j <= m; j++) {
+              if (items[j] != "") {
+                printf "  ◦ `%s`\n", items[j]
+              }
+            }
+            return
+          }
+        }
+      }
+      printf "• %s\n", seg
+    }
+    {
+      nseg = split_depth0($0, "|", segs)
+      for (k = 1; k <= nseg; k++) {
+        emit_segment(segs[k])
+      }
+    }
+  ' | sed '$ s/[[:space:]]*$//'
+}
+
 build_payload() {
   case "${TYPE}:${STATUS}" in
     backend:success)
@@ -305,7 +370,9 @@ build_payload() {
     smoke:success)
       local svc="${SERVICE_NAME:-water-smart-bill-staging}"
       local live="${LIVE_URL:-https://staging.api.wsbill.tech/healthz}"
-      local summary="${SMOKE_SUMMARY:-All staging post-deploy smoke checks passed}"
+      local summary_raw="${SMOKE_SUMMARY:-All staging post-deploy smoke checks passed}"
+      local summary
+      summary="$(format_checks_summary_bullets "$summary_raw")"
       local art_note="${ARTIFACTS_NOTE:-Artifacts attached in GitHub Actions run}"
       local artifact_url="${ARTIFACT_URL:-${PIPELINE_URL}#artifacts}"
       jq -n \
@@ -332,7 +399,7 @@ build_payload() {
                 { type: "mrkdwn", text: ("*Duration:*\n" + $dur) },
                 { type: "mrkdwn", text: ("*Triggered By:*\n" + $actor) }
               ]},
-              { type: "section", text: { type: "mrkdwn", text: ("*Checks Summary:*\n" + $summary + "\n*Evidence:* " + $art_note) } },
+              { type: "section", text: { type: "mrkdwn", text: ("*Checks Summary:*\n" + $summary + "\n\n*Evidence:* " + $art_note) } },
               { type: "context", elements: [{ type: "mrkdwn", text: $commit_ctx }] },
               { type: "actions", elements: [
                 { type: "button", style: "primary", text: { type: "plain_text", text: "View Evidence Artifacts" }, url: $artifact_url },
@@ -349,6 +416,10 @@ build_payload() {
       local stage="${FAILED_STAGE:-Post-Deploy Smoke / Playwright E2E}"
       local art_note="${ARTIFACTS_NOTE:-Check GitHub Actions artifacts for screenshots/videos}"
       local artifact_url="${ARTIFACT_URL:-${PIPELINE_URL}#artifacts}"
+      local summary_bullets=""
+      if [[ -n "${SMOKE_SUMMARY:-}" ]]; then
+        summary_bullets="$(format_checks_summary_bullets "$SMOKE_SUMMARY")"
+      fi
       jq -n \
         --arg text "[FAILED] Staging Post-Deploy Smoke Test Failed: ${svc} (${ENV_NAME})" \
         --arg svc "$svc" \
@@ -357,6 +428,7 @@ build_payload() {
         --arg dur "$DUR" \
         --arg actor "@${ACTOR}" \
         --arg art_note "$art_note" \
+        --arg summary_bullets "$summary_bullets" \
         --arg err "$ERR_SNIPPET" \
         --arg commit_ctx "Commit: <${COMMIT_URL}|${SHORT_SHA}> — ${MSG_CLEAN}" \
         --arg pipeline "$PIPELINE_URL" \
@@ -365,7 +437,7 @@ build_payload() {
           text: $text,
           attachments: [{
             color: "#E01E5A",
-            blocks: [
+            blocks: ([
               { type: "header", text: { type: "plain_text", text: "🚨 Staging Post-Deploy Smoke Test Failed", emoji: true } },
               { type: "section", fields: [
                 { type: "mrkdwn", text: ("*Service:*\n`" + $svc + "`") },
@@ -374,14 +446,17 @@ build_payload() {
                 { type: "mrkdwn", text: ("*Duration:*\n" + $dur) },
                 { type: "mrkdwn", text: ("*Triggered By:*\n" + $actor) },
                 { type: "mrkdwn", text: ("*Evidence:*\n" + $art_note) }
-              ]},
+              ]}
+            ] + (if $summary_bullets != "" then [
+              { type: "section", text: { type: "mrkdwn", text: ("*Checks Summary:*\n" + $summary_bullets) } }
+            ] else [] end) + [
               { type: "section", text: { type: "mrkdwn", text: ("*Error Details:*\n```" + $err + "```") } },
               { type: "context", elements: [{ type: "mrkdwn", text: $commit_ctx }] },
               { type: "actions", elements: [
                 { type: "button", style: "danger", text: { type: "plain_text", text: "View Evidence Artifacts" }, url: $artifact_url },
                 { type: "button", text: { type: "plain_text", text: "View Logs" }, url: $pipeline }
               ]}
-            ]
+            ])
           }]
         }'
       ;;
