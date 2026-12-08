@@ -863,9 +863,6 @@ func (s *Store) RecordMeterReading(_ context.Context, orgID int64, _ int64, cmd 
 		return application.WaterInvoice{}, application.ErrNotFound
 	}
 	meter := s.meters[meterIdx]
-	if cmd.CurrentMeter < meter.LastMeterRecording {
-		return application.WaterInvoice{}, application.ErrBadRequest
-	}
 
 	invNo := strings.TrimSpace(cmd.InvoiceNo)
 	for _, existing := range s.invoices {
@@ -878,6 +875,10 @@ func (s *Store) RecordMeterReading(_ context.Context, orgID int64, _ int64, cmd 
 		if invNo != "" && existing.InvoiceNo == invNo {
 			return application.WaterInvoice{}, fmt.Errorf("%w: duplicate invoice number", application.ErrConflict)
 		}
+	}
+
+	if cmd.CurrentMeter < meter.LastMeterRecording {
+		return application.WaterInvoice{}, application.ErrBadRequest
 	}
 
 	unitsUsed := math.Max(0, cmd.CurrentMeter-meter.LastMeterRecording)

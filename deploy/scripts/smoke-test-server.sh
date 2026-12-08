@@ -10,7 +10,7 @@
 #        Admin credentials are provided, patches/resets password in Keycloak
 #        Staging (and inserts missing user into DB with ON CONFLICT DO NOTHING)
 #        then retries login once to continue testing.
-#   4. GET  /api/v1/mobile/bootstrap + ETag      -> 200 OK then 304 Not Modified
+#   4. GET  /api/v1/tabwater/offline-bundle + ETag -> 200 OK then 304 Not Modified
 #   5. POST /api/v1/tabwater/readings/photo      -> 410 Gone (Zero-Storage Photos)
 #   6. Single-Device Session Revocation          -> 401 SESSION_REVOKED_OTHER_DEVICE
 #
@@ -215,28 +215,28 @@ if [[ -z "$ACCESS_TOKEN" || -z "$REFRESH_TOKEN_1" ]]; then
 fi
 record_pass "auth-login (200)"
 
-# 5. Mobile Bootstrap ETag 200 -> 304
+# 5. Offline Bundle ETag 200 -> 304
 BOOT_HDRS="$TMP_DIR/bootstrap.headers"
 BOOT1_CODE=$(curl -sS --max-time 15 -D "$BOOT_HDRS" -o /dev/null -w "%{http_code}" \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-  "${API_BASE_URL}/api/v1/mobile/bootstrap" || echo "000")
+  "${API_BASE_URL}/api/v1/tabwater/offline-bundle" || echo "000")
 if [[ "$BOOT1_CODE" != "200" ]]; then
-  fail_smoke "GET /api/v1/mobile/bootstrap returned HTTP ${BOOT1_CODE} (expected 200)"
+  fail_smoke "GET /api/v1/tabwater/offline-bundle returned HTTP ${BOOT1_CODE} (expected 200)"
 fi
 
 ETAG=$(grep -i '^etag:' "$BOOT_HDRS" | tail -n 1 | cut -d':' -f2- | tr -d ' \r\n')
 if [[ -z "$ETAG" ]]; then
-  fail_smoke "GET /api/v1/mobile/bootstrap missing ETag header"
+  fail_smoke "GET /api/v1/tabwater/offline-bundle missing ETag header"
 fi
 
 BOOT2_CODE=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" \
   -H "If-None-Match: ${ETAG}" \
-  "${API_BASE_URL}/api/v1/mobile/bootstrap" || echo "000")
+  "${API_BASE_URL}/api/v1/tabwater/offline-bundle" || echo "000")
 if [[ "$BOOT2_CODE" != "304" ]]; then
-  fail_smoke "GET /api/v1/mobile/bootstrap with If-None-Match returned HTTP ${BOOT2_CODE} (expected 304)"
+  fail_smoke "GET /api/v1/tabwater/offline-bundle with If-None-Match returned HTTP ${BOOT2_CODE} (expected 304)"
 fi
-record_pass "mobile-bootstrap-etag (200 -> 304)"
+record_pass "offline-bundle-etag (200 -> 304)"
 
 # 6. Zero-Storage Meter Photo endpoint returns 410 Gone
 PHOTO_CODE=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" \
