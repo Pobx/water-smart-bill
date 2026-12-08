@@ -82,6 +82,16 @@ def create_minimal_png(path: Path, width: int = 64, height: int = 64, rgb=(14, 1
     path.write_bytes(png)
 
 
+def confirm_if_dialog(page):
+    dialog = page.get_by_role("dialog")
+    try:
+        dialog.wait_for(state="visible", timeout=1500)
+        dialog.get_by_role("button", name="ยืนยัน").click()
+        dialog.wait_for(state="hidden", timeout=5000)
+    except Exception:
+        pass
+
+
 def sign_in(page, username: str, password: str = "water1234"):
     page.get_by_label("ชื่อผู้ใช้").fill(username)
     page.locator("#login-password").fill(password)
@@ -221,6 +231,7 @@ def run_suite():
                 page.get_by_placeholder("ชื่อหมู่บ้าน (เช่น บ้านดอน)").fill("หมู่ที่ 3 บ้านดอนพัฒนา")
                 page.get_by_placeholder("สายจดมิเตอร์ / คุ้ม").fill("สายจดที่ 3 (คุ้มดอน)")
                 page.get_by_role("button", name="+ เพิ่มหมู่บ้าน").click()
+                confirm_if_dialog(page)
                 expect(page.get_by_text("หมู่ที่ 3 บ้านดอนพัฒนา").first).to_be_visible()
 
                 # Add Homeowner #1 (Default Avatar)
@@ -228,6 +239,7 @@ def run_suite():
                 page.get_by_label("นามสกุลเจ้าของบ้าน").fill("สุขใจ")
                 page.get_by_label("บ้านเลขที่").fill("309/2")
                 page.get_by_role("button", name="บันทึกเจ้าของบ้าน").click()
+                confirm_if_dialog(page)
                 expect(page.get_by_text("วิภา สุขใจ").first).to_be_visible()
 
                 # Add Homeowner #2 (Uploaded Avatar)
@@ -237,6 +249,7 @@ def run_suite():
                 page.locator('input[type="file"][accept="image/*"]').set_input_files(str(avatar_png))
                 page.wait_for_timeout(300)
                 page.get_by_role("button", name="บันทึกเจ้าของบ้าน").click()
+                confirm_if_dialog(page)
                 expect(page.get_by_text("สมชาย รักน้ำ").first).to_be_visible()
                 expect(page.get_by_text("Uploaded Photo").first).to_be_visible()
 
@@ -254,10 +267,12 @@ def run_suite():
                 # Create new period
                 page.get_by_placeholder("เช่น 12/2569").fill("12/2569")
                 page.get_by_role("button", name="+ เปิดงวดบิล").click()
+                confirm_if_dialog(page)
 
                 # Register new meter
                 page.get_by_placeholder("เช่น HSG-0003").fill("HSG-0003")
                 page.get_by_role("button", name="บันทึก", exact=True).click()
+                confirm_if_dialog(page)
                 expect(page.get_by_text("HSG-0003").first).to_be_visible()
 
                 shot = SCREENSHOT_DIR / "04_tariffs_and_meters.png"
@@ -547,7 +562,8 @@ def run_suite():
                     Path(mobile_video_path).replace(final_mobile_video)
 
         # --- Multi-Screen / Multi-Tab Concurrency Context (409 Conflict + BroadcastChannel Sync) ---
-        if fatal_error is None:
+        # Always run TC-12 so multi-tab/multi-screen visual evidence (.png + .webm) is always produced.
+        if True:
             ctx1 = browser.new_context(
                 viewport={"width": 1280, "height": 800},
                 record_video_dir=str(VIDEO_DIR),
@@ -581,24 +597,26 @@ def run_suite():
 
                     # Screen 1 saves first -> succeeds (bumps version N -> N+1)
                     save_btn_1.click()
-                    expect(tab1.get_by_role("status")).to_be_visible(timeout=10000)
+                    expect(tab1.get_by_role("status").filter(has_text="บันทึกข้อมูล")).to_be_visible(timeout=10000)
                     shot1 = SCREENSHOT_DIR / "12_multi_tab_screen1_saved.png"
                     tab1.screenshot(path=str(shot1), full_page=True)
 
                     # Screen 2 attempts to save with stale version N -> blocked with 409 Conflict alert on live API
                     save_btn_2.click()
                     if not IS_LOCAL_TARGET:
-                        expect(tab2.get_by_role("alert")).to_contain_text("หน้าจออื่น", timeout=10000)
+                        expect(tab2.get_by_role("alert").filter(has_text="หน้าจออื่น")).to_be_visible(timeout=10000)
                     shot2 = SCREENSHOT_DIR / "12_multi_tab_screen2_409_conflict.png"
                     tab2.screenshot(path=str(shot2), full_page=True)
 
                     # Also verify same-browser 2-tab BroadcastChannel sync inside ctx1
                     same_tab2 = ctx1.new_page()
                     same_tab2.goto(BASE_URL, wait_until="networkidle")
-                    sign_in(same_tab2, admin_user, admin_pwd)
+                    if same_tab2.locator("#login-password").is_visible():
+                        sign_in(same_tab2, admin_user, admin_pwd)
                     expect(same_tab2.get_by_role("button", name="💾 บันทึกข้อมูล อบต.")).to_be_visible(timeout=10000)
                     save_btn_1.click()
-                    expect(tab1.get_by_role("status")).to_be_visible(timeout=10000)
+                    expect(tab1.get_by_role("status").filter(has_text="บันทึกข้อมูล")).to_be_visible(timeout=10000)
+                    same_tab2.wait_for_timeout(800)
                     shot3 = SCREENSHOT_DIR / "13_same_browser_tab2_synced.png"
                     same_tab2.screenshot(path=str(shot3), full_page=True)
                     same_tab2.close()
