@@ -29,7 +29,7 @@ WEB_BASE_URL="${WEB_BASE_URL:-}"
 WEB_BASE_URL="${WEB_BASE_URL%/}"
 KEYCLOAK_PUBLIC_URL="${KEYCLOAK_PUBLIC_URL:-https://staging.auth.wsbill.tech}"
 KEYCLOAK_PUBLIC_URL="${KEYCLOAK_PUBLIC_URL%/}"
-KEYCLOAK_REALM="${KEYCLOAK_REALM:-water-smart-bill}"
+KEYCLOAK_REALM="${KEYCLOAK_REALM:-staging}"
 QA_ACCOUNTS_FILE="${QA_ACCOUNTS_FILE:-/opt/water-smart-bill/qa-staging-accounts.json}"
 SMOKE_SUMMARY_FILE="${SMOKE_SUMMARY_FILE:-}"
 
@@ -44,7 +44,17 @@ fi
 TEST_USERNAME="${TEST_USERNAME:-qa_automate_admin}"
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+ACTIVE_SMOKE_TOKEN=""
+ACTIVE_SMOKE_DEVICE_ID=""
+cleanup_smoke() {
+  if [[ -n "$ACTIVE_SMOKE_TOKEN" && -n "$ACTIVE_SMOKE_DEVICE_ID" ]]; then
+    curl -sS --max-time 10 -o /dev/null -X POST "${API_BASE_URL}/api/v1/auth/logout" \
+      -H "Authorization: Bearer ${ACTIVE_SMOKE_TOKEN}" \
+      -H "X-Device-Id: ${ACTIVE_SMOKE_DEVICE_ID}" || true
+  fi
+  rm -rf "$TMP_DIR"
+}
+trap cleanup_smoke EXIT
 
 PASSED_CHECKS=()
 
@@ -213,12 +223,22 @@ REFRESH_TOKEN_1=$(jq -r '.refresh_token // empty' "$LOGIN1_BODY")
 if [[ -z "$ACCESS_TOKEN" || -z "$REFRESH_TOKEN_1" ]]; then
   fail_smoke "Login response missing access_token or refresh_token"
 fi
+ACTIVE_SMOKE_TOKEN="$ACCESS_TOKEN"
+ACTIVE_SMOKE_DEVICE_ID="smoke-device-1"
 record_pass "auth-login (200)"
+
+# 4b. Verify required JWT claims (sub, jti, org_id, aud=water-api) without printing token or sub
+JWT_PAYLOAD=$(printf '%s' "$ACCESS_TOKEN" | cut -d'.' -f2 | tr '_-' '/+' | awk '{l=length($0)%4; if(l==2)print $0"=="; else if(l==3)print $0"="; else print $0}' | base64 -d 2>/dev/null || true)
+if ! printf '%s' "$JWT_PAYLOAD" | jq -e '((.sub // "") | length > 0) and ((.jti // "") | length > 0) and (.org_id != null) and (((.aud | type) == "string" and .aud == "water-api") or ((.aud | type) == "array" and (.aud | index("water-api") != null)))' >/dev/null 2>&1; then
+  fail_smoke "Access token missing required OIDC claims (sub, jti, org_id, or aud=water-api)"
+fi
+record_pass "jwt-claims (sub, jti, org_id, aud)"
 
 # 5. Offline Bundle ETag 200 -> 304
 BOOT_HDRS="$TMP_DIR/bootstrap.headers"
 BOOT1_CODE=$(curl -sS --max-time 15 -D "$BOOT_HDRS" -o /dev/null -w "%{http_code}" \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "X-Device-Id: smoke-device-1" \
   "${API_BASE_URL}/api/v1/tabwater/offline-bundle" || echo "000")
 if [[ "$BOOT1_CODE" != "200" ]]; then
   fail_smoke "GET /api/v1/tabwater/offline-bundle returned HTTP ${BOOT1_CODE} (expected 200)"
@@ -231,6 +251,7 @@ fi
 
 BOOT2_CODE=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "X-Device-Id: smoke-device-1" \
   -H "If-None-Match: ${ETAG}" \
   "${API_BASE_URL}/api/v1/tabwater/offline-bundle" || echo "000")
 if [[ "$BOOT2_CODE" != "304" ]]; then
@@ -241,7 +262,8 @@ record_pass "offline-bundle-etag (200 -> 304)"
 # 6. Zero-Storage Meter Photo endpoint returns 410 Gone
 PHOTO_CODE=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" \
   -X POST "${API_BASE_URL}/api/v1/tabwater/readings/photo" \
-  -H "Authorization: Bearer ${ACCESS_TOKEN}" || echo "000")
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "X-Device-Id: smoke-device-1" || echo "000")
 if [[ "$PHOTO_CODE" != "410" ]]; then
   fail_smoke "POST /api/v1/tabwater/readings/photo returned HTTP ${PHOTO_CODE} (expected 410 Gone)"
 fi
@@ -251,6 +273,7 @@ record_pass "zero-storage-photo (410 Gone)"
 STALE_ORG_CODE=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" \
   -X POST "${API_BASE_URL}/api/v1/organizations" \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "X-Device-Id: smoke-device-1" \
   -H "Content-Type: application/json" \
   -d '{"org_code":"HSG1","org_name":"Smoke Stale Version Check","vat":7,"version":0}' || echo "000")
 if [[ "$STALE_ORG_CODE" != "409" ]]; then
@@ -264,6 +287,23 @@ if [[ "${SKIP_SINGLE_DEVICE_SMOKE:-0}" != "1" ]]; then
   LOGIN2_CODE="$(attempt_login "smoke-device-2" "$LOGIN2_BODY")"
   if [[ "$LOGIN2_CODE" != "200" ]]; then
     fail_smoke "POST /api/v1/auth/login (smoke-device-2) returned HTTP ${LOGIN2_CODE} (expected 200)"
+  fi
+  ACCESS_TOKEN_2=$(jq -r '.access_token // empty' "$LOGIN2_BODY")
+  if [[ -n "$ACCESS_TOKEN_2" ]]; then
+    ACTIVE_SMOKE_TOKEN="$ACCESS_TOKEN_2"
+    ACTIVE_SMOKE_DEVICE_ID="smoke-device-2"
+  fi
+  REVOKED_PREV=$(jq -r '.revoked_previous // false' "$LOGIN2_BODY")
+  if [[ "$REVOKED_PREV" != "true" ]]; then
+    fail_smoke "POST /api/v1/auth/login (smoke-device-2) returned revoked_previous=${REVOKED_PREV} (expected true)"
+  fi
+
+  REVOKED_API_CODE=$(curl -sS --max-time 15 -o /dev/null -w "%{http_code}" \
+    -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+    -H "X-Device-Id: smoke-device-1" \
+    "${API_BASE_URL}/api/v1/tabwater/offline-bundle" || echo "000")
+  if [[ "$REVOKED_API_CODE" != "401" ]]; then
+    fail_smoke "Revoked device API call returned HTTP ${REVOKED_API_CODE} (expected 401)"
   fi
 
   REFRESH_BODY="$TMP_DIR/refresh.json"

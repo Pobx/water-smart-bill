@@ -80,7 +80,7 @@ func (s *Store) RegisterSession(ctx context.Context, userSub, deviceID, jti stri
 	sub := strings.TrimSpace(userSub)
 	dev := strings.TrimSpace(deviceID)
 	if sub == "" || dev == "" {
-		return nil, nil
+		return nil, errors.New("userSub and deviceID are required")
 	}
 	if ttl <= 0 {
 		ttl = 30 * 24 * time.Hour
@@ -168,7 +168,7 @@ func (s *Store) VerifySession(ctx context.Context, userSub, deviceID string) (bo
 	sub := strings.TrimSpace(userSub)
 	dev := strings.TrimSpace(deviceID)
 	if sub == "" {
-		return true, nil
+		return false, errors.New("userSub is required")
 	}
 
 	active, err := s.getActive(ctx, sub)

@@ -70,7 +70,7 @@ API_URL="${API_BASE_URL:-https://staging.api.wsbill.tech}"
 API_URL="${API_URL%/}"
 WEB_URL="${WEB_PUBLIC_URL:-https://staging.wsbill.tech}"
 WEB_URL="${WEB_URL%/}"
-REALM="${KEYCLOAK_REALM:-water-smart-bill}"
+REALM="${KEYCLOAK_REALM:-staging}"
 DB_URL="${SUPABASE_DATABASE_URL:-${DATABASE_URL:-}}"
 
 echo "==> [1/4] Authenticating with Keycloak Staging Admin ($KC_URL)..."
@@ -86,7 +86,7 @@ if [[ -z "$ADMIN_TOKEN" || "$ADMIN_TOKEN" == "null" ]]; then
 fi
 
 if [[ -f "$ROOT/deploy/scripts/reconcile-keycloak-prod.sh" && -f "$ENV_FILE" ]]; then
-  ENV_FILE="$ENV_FILE" bash "$ROOT/deploy/scripts/reconcile-keycloak-prod.sh" || true
+  ENV_FILE="$ENV_FILE" bash "$ROOT/deploy/scripts/reconcile-keycloak-prod.sh" --realm "$REALM"
 fi
 
 test_user_login() {
@@ -95,7 +95,6 @@ test_user_login() {
   http_code=$(curl -sS --max-time 10 -o /dev/null -w "%{http_code}" \
     -X POST "${API_URL}/api/v1/auth/login" \
     -H "Content-Type: application/json" \
-    -H "X-Device-Id: qa-seed-verify-${username}" \
     -d "$(jq -n --arg u "$username" --arg p "$QA_AUTOMATE_PASSWORD" '{username:$u, password:$p}')" || echo "000")
   [[ "$http_code" == "200" ]]
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,14 +102,18 @@ func (v *Verifier) VerifyAccessToken(ctx context.Context, rawToken string) (appl
 }
 
 func toClaims(tok jwt.Token, rawToken string) (application.Claims, error) {
-	jti := tok.JwtID()
+	sub := strings.TrimSpace(tok.Subject())
+	if sub == "" {
+		return application.Claims{}, unauthorized("token missing sub claim")
+	}
+	jti := strings.TrimSpace(tok.JwtID())
 	if jti == "" {
 		sum := sha256.Sum256([]byte(rawToken))
 		jti = hex.EncodeToString(sum[:16])
 	}
 	c := application.Claims{
 		JTI:       jti,
-		Subject:   tok.Subject(),
+		Subject:   sub,
 		ExpiresAt: tok.Expiration(),
 	}
 	if u, ok := tok.Get("preferred_username"); ok {

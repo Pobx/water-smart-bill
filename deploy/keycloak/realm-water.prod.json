@@ -47,7 +47,7 @@
         "https://app.wsbill.tech",
         "https://wsbill.tech"
       ],
-      "defaultClientScopes": ["openid", "profile", "email", "roles"],
+      "defaultClientScopes": ["basic", "profile", "email", "roles"],
       "optionalClientScopes": ["offline_access"],
       "protocolMappers": [
         {
@@ -93,7 +93,7 @@
         "th.go.watersmartbill://oauth/logout"
       ],
       "webOrigins": [],
-      "defaultClientScopes": ["openid", "profile", "email", "roles"],
+      "defaultClientScopes": ["basic", "profile", "email", "roles"],
       "optionalClientScopes": ["offline_access"],
       "protocolMappers": [
         {

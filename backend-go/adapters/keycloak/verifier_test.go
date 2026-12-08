@@ -5,7 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -18,6 +21,7 @@ import (
 	"github.com/lestrrat-go/jwx/v2/jwt"
 
 	"github.com/pobx/water-smart-bill/backend-go/adapters/keycloak"
+	"github.com/pobx/water-smart-bill/backend-go/application"
 )
 
 func TestKeycloakVerifierExtractsClaimsAndJTI(t *testing.T) {
@@ -76,6 +80,70 @@ func TestKeycloakVerifierExtractsClaimsAndJTI(t *testing.T) {
 	}
 	if !claims.HasAnyRole("tabwater_staff") {
 		t.Fatalf("expected tabwater_staff role")
+	}
+}
+
+func TestKeycloakVerifier_RejectsMissingSubAndDerivesFallbackJTI(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	pubJWK, err := jwk.FromRaw(priv.PublicKey)
+	if err != nil {
+		t.Fatalf("from raw pubkey: %v", err)
+	}
+	_ = pubJWK.Set(jwk.KeyIDKey, "kid-sub-test")
+	_ = pubJWK.Set(jwk.AlgorithmKey, jwa.RS256)
+	set := jwk.NewSet()
+	_ = set.AddKey(pubJWK)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(set)
+	}))
+	defer srv.Close()
+
+	verifier := keycloak.NewVerifier(keycloak.Config{JWKSURL: srv.URL})
+	hdrs := jws.NewHeaders()
+	_ = hdrs.Set(jws.KeyIDKey, "kid-sub-test")
+
+	// 1. Missing sub claim must fail closed with ErrUnauthorized
+	tokNoSub, err := jwt.NewBuilder().
+		JwtID("jti-no-sub").
+		Expiration(time.Now().Add(10 * time.Minute)).
+		Claim("preferred_username", "qa_admin").
+		Build()
+	if err != nil {
+		t.Fatalf("build no-sub token: %v", err)
+	}
+	signedNoSub, err := jwt.Sign(tokNoSub, jwt.WithKey(jwa.RS256, priv, jws.WithProtectedHeaders(hdrs)))
+	if err != nil {
+		t.Fatalf("sign no-sub token: %v", err)
+	}
+	if _, err := verifier.VerifyAccessToken(context.Background(), string(signedNoSub)); !errors.Is(err, application.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized for token missing sub, got %v", err)
+	}
+
+	// 2. Token with sub and empty jti must derive sha256[:16] hex fallback JTI
+	tokNoJTI, err := jwt.NewBuilder().
+		Subject("user-sub-123").
+		Expiration(time.Now().Add(10 * time.Minute)).
+		Build()
+	if err != nil {
+		t.Fatalf("build no-jti token: %v", err)
+	}
+	signedNoJTI, err := jwt.Sign(tokNoJTI, jwt.WithKey(jwa.RS256, priv, jws.WithProtectedHeaders(hdrs)))
+	if err != nil {
+		t.Fatalf("sign no-jti token: %v", err)
+	}
+	claims, err := verifier.VerifyAccessToken(context.Background(), string(signedNoJTI))
+	if err != nil {
+		t.Fatalf("verify valid sub token without jti failed: %v", err)
+	}
+	sum := sha256.Sum256(signedNoJTI)
+	wantJTI := hex.EncodeToString(sum[:16])
+	if claims.Subject != "user-sub-123" || claims.JTI != wantJTI {
+		t.Fatalf("unexpected claims: got sub=%q jti=%q want sub=user-sub-123 jti=%q", claims.Subject, claims.JTI, wantJTI)
 	}
 }
 

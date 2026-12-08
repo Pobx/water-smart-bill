@@ -207,6 +207,9 @@ func NewServer(cfg ServerConfig) *echo.Echo {
 		if deviceID == "" {
 			return handler.WriteProblem(c, http.StatusBadRequest, "Bad Request", "device_id or X-Device-Id header is required")
 		}
+		if strings.TrimSpace(claims.Subject) == "" {
+			return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "token missing subject claim")
+		}
 		prev, err := sessionReg.RegisterSession(c.Request().Context(), claims.Subject, deviceID, claims.JTI, 30*24*time.Hour)
 		if err != nil {
 			return handler.WriteProblem(c, http.StatusInternalServerError, "Internal Server Error", "failed to register active session")
@@ -342,10 +345,14 @@ func authMiddleware(cfg ServerConfig) echo.MiddlewareFunc {
 				return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "token verifier not configured")
 			}
 
+			if strings.TrimSpace(claims.Subject) == "" {
+				return handler.WriteProblem(c, http.StatusUnauthorized, "Unauthorized", "token missing subject claim")
+			}
+
 			deviceID := strings.TrimSpace(c.Request().Header.Get("X-Device-Id"))
 			isRegisterPath := c.Path() == "/api/v1/auth/sessions/register"
 
-			if cfg.SessionRegistry != nil && !isRegisterPath && claims.Subject != "" {
+			if cfg.SessionRegistry != nil && !isRegisterPath {
 				active, verifyErr := cfg.SessionRegistry.VerifySession(c.Request().Context(), claims.Subject, deviceID)
 				if verifyErr != nil {
 					return handler.WriteProblem(c, http.StatusServiceUnavailable, "Service Unavailable", "unable to verify session state")
