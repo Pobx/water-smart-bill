@@ -84,7 +84,7 @@ def create_minimal_png(path: Path, width: int = 64, height: int = 64, rgb=(14, 1
 
 def sign_in(page, username: str, password: str = "water1234"):
     page.get_by_label("ชื่อผู้ใช้").fill(username)
-    page.get_by_label("รหัสผ่าน").fill(password)
+    page.locator("#login-password").fill(password)
     page.get_by_role("button", name="เข้าสู่ระบบ").click()
     expect(page.get_by_label("Left Sidebar")).to_be_visible(timeout=10000)
 
@@ -177,7 +177,7 @@ def run_suite():
                 page.goto(BASE_URL, wait_until="networkidle")
                 expect(page.get_by_role("heading", name="Water Smart Bill")).to_be_visible()
                 page.get_by_label("ชื่อผู้ใช้").fill(admin_user)
-                page.get_by_label("รหัสผ่าน").fill("wrong_password_invalid")
+                page.locator("#login-password").fill("wrong_password_invalid")
                 page.get_by_role("button", name="เข้าสู่ระบบ").click()
                 expect(page.get_by_role("alert")).to_be_visible()
                 shot = SCREENSHOT_DIR / "01_login_gate_and_error.png"
