@@ -21,6 +21,7 @@ export interface Incident {
   resolved_at?: string
   resolution_note?: string
   created_at: string
+  version?: number
 }
 
 export interface IncidentFilter {
@@ -170,11 +171,15 @@ export async function fetchIncidentDetail(id: string, token?: string): Promise<I
 export async function assignIncident(
   id: string,
   staffId: number,
-  token?: string
+  token?: string,
+  version?: number,
 ): Promise<Incident> {
   return apiRequest<Incident>(`/api/v1/incidents/${encodeURIComponent(id)}/assign`, {
     method: 'PATCH',
-    body: JSON.stringify({ staff_id: staffId }),
+    body: JSON.stringify({
+      staff_id: staffId,
+      ...(version !== undefined ? { version } : {}),
+    }),
     token,
   })
 }
@@ -182,11 +187,15 @@ export async function assignIncident(
 export async function resolveIncident(
   id: string,
   resolutionNote: string,
-  token?: string
+  token?: string,
+  version?: number,
 ): Promise<Incident> {
   return apiRequest<Incident>(`/api/v1/incidents/${encodeURIComponent(id)}/resolve`, {
     method: 'PATCH',
-    body: JSON.stringify({ resolution_note: resolutionNote.trim() }),
+    body: JSON.stringify({
+      resolution_note: resolutionNote.trim(),
+      ...(version !== undefined ? { version } : {}),
+    }),
     token,
   })
 }

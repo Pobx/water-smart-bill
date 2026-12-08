@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import type { RateTier } from '@/features/billing/utils/waterBillCalculator'
+import { isConflictError } from '@/shared/api/httpClient'
+import { broadcastDomainChange, useCrossTabSync } from '@/shared/sync/crossTabSync'
 import type { Homeowner, WaterMeterItem } from '@/shared/types/waterSmartBill'
 import { tariffsMetersApi } from './tariffsMetersApi'
 import type { TierEditorSavePayload } from './TierEditor'
@@ -10,6 +12,7 @@ export function useTariffsMeters(
   onVatUpdated?: (vat: number) => void
 ) {
   const [rateConfigId, setRateConfigId] = useState<number>(1)
+  const [rateConfigVersion, setRateConfigVersion] = useState<number | undefined>(undefined)
   const [vatRate, setVatRate] = useState<number>(7)
   const [reserveFee, setReserveFee] = useState(10)
   const [tiers, setTiers] = useState<RateTier[]>([
@@ -22,30 +25,33 @@ export function useTariffsMeters(
   const [rateConfigError, setRateConfigError] = useState<string | null>(null)
   const [rateConfigSuccess, setRateConfigSuccess] = useState<string | null>(null)
 
-  useEffect(() => {
+  const loadRateConfig = useCallback(async () => {
     if (!token) return
-    let cancelled = false
-    tariffsMetersApi
-      .getRateConfig(token)
-      .then((cfg) => {
-        if (cancelled || !cfg) return
-        if (typeof cfg.id === 'number' && cfg.id > 0) setRateConfigId(cfg.id)
-        if (typeof cfg.reserve_fee === 'number') setReserveFee(cfg.reserve_fee)
-        if (typeof cfg.vat === 'number') {
-          setVatRate(cfg.vat)
-          onVatUpdated?.(cfg.vat)
-        }
-        if (Array.isArray(cfg.tiers) && cfg.tiers.length > 0) {
-          setTiers(cfg.tiers)
-        }
-      })
-      .catch(() => {
-        // Keep seeded defaults when offline or backend unavailable in unit tests
-      })
-    return () => {
-      cancelled = true
+    try {
+      const cfg = await tariffsMetersApi.getRateConfig(token)
+      if (!cfg) return
+      if (typeof cfg.id === 'number' && cfg.id > 0) setRateConfigId(cfg.id)
+      if (typeof cfg.version === 'number') setRateConfigVersion(cfg.version)
+      if (typeof cfg.reserve_fee === 'number') setReserveFee(cfg.reserve_fee)
+      if (typeof cfg.vat === 'number') {
+        setVatRate(cfg.vat)
+        onVatUpdated?.(cfg.vat)
+      }
+      if (Array.isArray(cfg.tiers) && cfg.tiers.length > 0) {
+        setTiers(cfg.tiers)
+      }
+    } catch {
+      // Keep seeded defaults when offline or backend unavailable in unit tests
     }
-  }, [token])
+  }, [token, onVatUpdated])
+
+  useEffect(() => {
+    void loadRateConfig()
+  }, [loadRateConfig])
+
+  useCrossTabSync(['rate_config', 'master_data'], () => {
+    void loadRateConfig()
+  }, Boolean(token))
 
   async function handleSaveRateConfig(payload: TierEditorSavePayload) {
     setIsSavingRateConfig(true)
@@ -53,11 +59,17 @@ export function useTariffsMeters(
     setRateConfigSuccess(null)
     try {
       if (token) {
-        const updated = await tariffsMetersApi.updateRateConfig(rateConfigId, payload, token)
+        const updated = await tariffsMetersApi.updateRateConfig(
+          rateConfigId,
+          { ...payload, version: rateConfigVersion },
+          token,
+        )
+        if (typeof updated.version === 'number') setRateConfigVersion(updated.version)
         setReserveFee(updated.reserve_fee)
         setVatRate(updated.vat)
         setTiers(updated.tiers)
         onVatUpdated?.(updated.vat)
+        broadcastDomainChange('rate_config')
       } else {
         setReserveFee(payload.reserve_fee)
         setVatRate(payload.vat)
@@ -66,8 +78,13 @@ export function useTariffsMeters(
       }
       setRateConfigSuccess('บันทึกอัตราค่าน้ำและ VAT สำเร็จ')
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ไม่สามารถบันทึกอัตราค่าน้ำได้'
-      setRateConfigError(msg)
+      if (isConflictError(err)) {
+        setRateConfigError('ข้อมูลอัตราค่าน้ำถูกแก้ไขโดยหน้าจออื่น ระบบได้โหลดข้อมูลล่าสุดแล้ว')
+        await loadRateConfig()
+      } else {
+        const msg = err instanceof Error ? err.message : 'ไม่สามารถบันทึกอัตราค่าน้ำได้'
+        setRateConfigError(msg)
+      }
     } finally {
       setIsSavingRateConfig(false)
     }

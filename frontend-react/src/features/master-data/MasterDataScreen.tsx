@@ -22,6 +22,10 @@ export type MasterDataScreenProps = ReturnType<typeof useMasterData>
 export function MasterDataScreen({
   orgInfo,
   setOrgInfo,
+  isSavingOrg,
+  masterError,
+  masterSuccess,
+  handleSaveOrganization,
   zones,
   newZoneMoo,
   setNewZoneMoo,
@@ -208,6 +212,32 @@ export function MasterDataScreen({
                 </div>
               </div>
             </div>
+
+            {masterError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"
+              >
+                ⚠️ {masterError}
+              </div>
+            )}
+            {masterSuccess && (
+              <div
+                role="status"
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700"
+              >
+                ✅ {masterSuccess}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={isSavingOrg}
+              onClick={() => void handleSaveOrganization()}
+              className="w-full rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isSavingOrg ? 'กำลังบันทึกข้อมูล อบต....' : '💾 บันทึกข้อมูล อบต.'}
+            </button>
           </div>
 
           {/* เพิ่มหมู่บ้าน (Zones / Subzones) */}

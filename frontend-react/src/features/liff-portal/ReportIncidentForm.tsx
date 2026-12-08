@@ -1,5 +1,17 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { broadcastDomainChange } from '@/shared/sync/crossTabSync'
 import { liffPortalApi, type Incident, type IncidentType } from './liffPortalApi'
+
+function newIncidentIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `inc-${crypto.randomUUID()}`
+    }
+  } catch {
+    // fallback
+  }
+  return `inc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 const MAX_DESCRIPTION_LENGTH = 500
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024
@@ -141,9 +153,10 @@ export function ReportIncidentForm({
 
     setIsSubmitting(true)
     try {
+      const idemKey = newIncidentIdempotencyKey()
       const created = onSubmit
         ? await onSubmit(formData)
-        : await liffPortalApi.submitIncident(formData, token)
+        : await liffPortalApi.submitIncident(formData, token, idemKey)
 
       setSuccessMessage('ส่งแจ้งเหตุเรียบร้อยแล้ว เจ้าหน้าที่จะดำเนินการตรวจสอบโดยเร็ว')
       setIncidentType(null)
@@ -154,6 +167,7 @@ export function ReportIncidentForm({
       if (fileInputRef.current) {
         fileInputRef.current.value = ''
       }
+      broadcastDomainChange('incidents')
       onSuccess?.(created)
     } catch {
       setErrorMessage('ไม่สามารถส่งแจ้งเหตุได้ กรุณาลองใหม่อีกครั้ง')

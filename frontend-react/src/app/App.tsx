@@ -91,7 +91,7 @@ export const MENU_ITEMS: MenuItem[] = [
 
 export function App() {
   const auth = useAuth()
-  const masterData = useMasterData()
+  const masterData = useMasterData(auth.jwtToken)
   const tariffsMeters = useTariffsMeters(
     masterData.homeowners,
     auth.jwtToken,
