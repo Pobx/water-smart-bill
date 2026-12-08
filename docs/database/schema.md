@@ -321,6 +321,8 @@ erDiagram
 | `cut_meter_reading` | `NUMERIC(10,2)` | `NULLABLE` | เลขมิเตอร์ล่าสุดก่อนตัด |
 | `restored_at` | `TIMESTAMPTZ` | `NULLABLE` | วันเวลาที่เปิดมิเตอร์คืน |
 | `restored_by` | `BIGINT` | `REFERENCES users(id)` | รหัสเจ้าหน้าที่ผู้เปิดมิเตอร์คืน |
+| `version` | `BIGINT` | `NOT NULL DEFAULT 1` | เวอร์ชันสำหรับ Optimistic Locking (Migration 000011) |
+| `idempotency_key` | `VARCHAR(100)` | `NULLABLE`, Partial `UNIQUE (org_id, idempotency_key)` | คีย์กันสร้างใบแจ้งเตือนซ้ำ (Migration 000011) |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | วันเวลาที่สร้าง |
 
 #### ตาราง `incidents` (การแจ้งเหตุขัดข้องจากลูกบ้าน — RLS Enabled)
@@ -339,6 +341,8 @@ erDiagram
 | `assigned_at` | `TIMESTAMPTZ` | `NULLABLE` | วันเวลาที่รับงาน |
 | `resolved_at` | `TIMESTAMPTZ` | `NULLABLE` | วันเวลาที่แก้ไขเสร็จสิ้น |
 | `resolution_note` | `TEXT` | `NULLABLE` | บันทึกการแก้ไขปัญหา |
+| `version` | `BIGINT` | `NOT NULL DEFAULT 1` | เวอร์ชันสำหรับ Optimistic Locking (Migration 000011) |
+| `idempotency_key` | `VARCHAR(100)` | `NULLABLE`, Partial `UNIQUE (org_id, idempotency_key)` | คีย์กันแจ้งเหตุซ้ำ (Migration 000011) |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | วันเวลาที่แจ้งเหตุ |
 
 ---
@@ -357,3 +361,4 @@ erDiagram
 | 2026-12-04 | `000008_add_org_qr_and_soft_delete.up.sql` | เพิ่มคอลัมน์ตั้งค่า QR Payment และ `payment_due_days` บน `organizations`, เพิ่ม `deleted_at` (Soft Delete) ครบทุกตารางหลัก และเพิ่ม partial unique/status indexes | [ADR 0011](../adr/0011-new-features-debt-incident-report-ux-fixes.md) |
 | 2026-12-07 | `000009_performance_indexes.up.sql` | เพิ่ม partial performance indexes บน `tw_invoice`, `tw_meter_infos`, และ `users` สำหรับ Offline Sync, Collection Report และ LINE LIFF | [ADR 0014](../adr/0014-multisite-vps-isolation-savepoint-sync-and-10s-timeout-budget.md) |
 | 2026-12-07 | `000010_integrity_sequences_and_indexes.up.sql` | ลบ legacy constraint `tier_order_unique_per_config` บน `tw_meter_type_rate_tiers` (ให้ `uq_rate_tiers_active_order` ทำงานถูกต้องเมื่อ Soft Delete), ซิงค์ Identity Sequences (`setval`) หลัง seed explicit IDs และเพิ่ม performance indexes บน `debt_notices`, `incidents`, และ `tw_meter_infos` | [ADR 0015](../adr/0015-api-reliability-concurrency-and-kvm2-hardening.md) |
+| 2026-12-08 | `000011_multi_tab_concurrency_and_optimistic_locking.up.sql` | เพิ่ม partial unique index `uq_tw_invoice_active_org_meter_period` กันออกบิลซ้ำต่อรอบบิล, เพิ่มคอลัมน์ `version` (Optimistic Locking) บน 7 ตารางหลัก (`tw_invoice`, `organizations`, `tw_meter_type_rate_configs`, `tw_meter_infos`, `users`, `debt_notices`, `incidents`), เพิ่ม `idempotency_key` บน `debt_notices` และ `incidents`, และเพิ่ม active unique index ชื่อหมู่บ้าน/งวดบิลต่อ `org_id` | [ADR 0017](../adr/0017-multi-tab-concurrency-and-optimistic-locking.md) |
