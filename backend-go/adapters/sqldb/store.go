@@ -944,6 +944,32 @@ FOR UPDATE
 	if err != nil {
 		return application.WaterInvoice{}, err
 	}
+
+	// Check duplicate period reading while holding FOR UPDATE lock on the meter row,
+	// before comparing CurrentMeter < lastReading, so a slower concurrent tab always gets
+	// 409 Conflict (DUPLICATE_PERIOD_READING) rather than 400 Bad Request.
+	var existingInvID int64
+	var existingClientID string
+	dupErr := tx.QueryRow(ctx, `
+SELECT id, COALESCE(client_reading_id, '')
+FROM tw_invoice
+WHERE org_id = $1 AND meter_id_fk = $2 AND inv_period_id_fk = $3
+  AND deleted_at IS NULL AND status <> 'deleted'
+LIMIT 1
+`, orgID, cmd.MeterID, cmd.PeriodID).Scan(&existingInvID, &existingClientID)
+	if dupErr == nil {
+		if clientID != "" && existingClientID == clientID {
+			inv, getErr := s.getInvoiceByID(ctx, tx, &orgID, existingInvID)
+			if getErr != nil {
+				return application.WaterInvoice{}, getErr
+			}
+			return inv, nil
+		}
+		return application.WaterInvoice{}, fmt.Errorf("%w: meter reading already recorded for this period", application.ErrConflict)
+	} else if !errors.Is(dupErr, pgx.ErrNoRows) {
+		return application.WaterInvoice{}, dupErr
+	}
+
 	if cmd.CurrentMeter < lastReading {
 		return application.WaterInvoice{}, application.ErrBadRequest
 	}
