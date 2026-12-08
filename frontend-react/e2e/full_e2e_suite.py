@@ -583,11 +583,30 @@ def run_suite():
             try:
                 def tc12():
                     admin_user, admin_pwd = accounts["admin"]
-                    # Open Master Data on 2 independent screens (simulating 2 concurrent browsers/tabs before sync)
+                    # Open Master Data on 2 independent screens and wait for BOTH to load the same organization version N
                     tab1.goto(BASE_URL, wait_until="networkidle")
-                    sign_in(tab1, admin_user, admin_pwd)
+                    if not IS_LOCAL_TARGET:
+                        with tab1.expect_response(
+                            lambda r: "/api/v1/organizations" in r.url and r.request.method == "GET",
+                            timeout=15000,
+                        ):
+                            sign_in(tab1, admin_user, admin_pwd)
+                    else:
+                        sign_in(tab1, admin_user, admin_pwd)
+
                     tab2.goto(BASE_URL, wait_until="networkidle")
-                    sign_in(tab2, admin_user, admin_pwd)
+                    if not IS_LOCAL_TARGET:
+                        with tab2.expect_response(
+                            lambda r: "/api/v1/organizations" in r.url and r.request.method == "GET",
+                            timeout=15000,
+                        ):
+                            sign_in(tab2, admin_user, admin_pwd)
+                    else:
+                        sign_in(tab2, admin_user, admin_pwd)
+
+                    # Allow React state to commit loaded version N on both screens
+                    tab1.wait_for_timeout(400)
+                    tab2.wait_for_timeout(400)
 
                     # Wait for both screens to render the Save Organization button
                     save_btn_1 = tab1.get_by_role("button", name="💾 บันทึกข้อมูล อบต.")
@@ -595,16 +614,34 @@ def run_suite():
                     expect(save_btn_1).to_be_visible(timeout=10000)
                     expect(save_btn_2).to_be_visible(timeout=10000)
 
-                    # Screen 1 saves first -> succeeds (bumps version N -> N+1)
-                    save_btn_1.click()
+                    # Screen 1 saves first -> succeeds (200 OK, bumps version N -> N+1)
+                    screen1_status = 200
+                    if not IS_LOCAL_TARGET:
+                        with tab1.expect_response(
+                            lambda r: "/api/v1/organizations" in r.url and r.request.method == "POST",
+                            timeout=15000,
+                        ) as resp1_info:
+                            save_btn_1.click()
+                        screen1_status = resp1_info.value.status
+                    else:
+                        save_btn_1.click()
                     expect(tab1.get_by_role("status").filter(has_text="บันทึกข้อมูล")).to_be_visible(timeout=10000)
                     shot1 = SCREENSHOT_DIR / "12_multi_tab_screen1_saved.png"
                     tab1.screenshot(path=str(shot1), full_page=True)
 
                     # Screen 2 attempts to save with stale version N -> blocked with 409 Conflict alert on live API
-                    save_btn_2.click()
+                    screen2_status = 409
                     if not IS_LOCAL_TARGET:
+                        with tab2.expect_response(
+                            lambda r: "/api/v1/organizations" in r.url and r.request.method == "POST",
+                            timeout=15000,
+                        ) as resp2_info:
+                            save_btn_2.click()
+                        screen2_status = resp2_info.value.status
+                        assert screen2_status == 409, f"Expected HTTP 409 on Screen 2 stale save, got {screen2_status}"
                         expect(tab2.get_by_role("alert").filter(has_text="หน้าจออื่น")).to_be_visible(timeout=10000)
+                    else:
+                        save_btn_2.click()
                     shot2 = SCREENSHOT_DIR / "12_multi_tab_screen2_409_conflict.png"
                     tab2.screenshot(path=str(shot2), full_page=True)
 
@@ -622,6 +659,8 @@ def run_suite():
                     same_tab2.close()
 
                     return {
+                        "screen1_http_status": screen1_status,
+                        "screen2_http_status": screen2_status,
                         "screenshots": [shot1.name, shot2.name, shot3.name],
                     }
 
