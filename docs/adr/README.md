@@ -23,6 +23,7 @@
 | [0014](0014-multisite-vps-isolation-savepoint-sync-and-10s-timeout-budget.md) | โครงสร้าง 3 Sites/VPS (PostgreSQL 16 + Shared Keycloak 3 Realms), Savepoint Batch Sync, Timeout Budget `<= 10s` และ Cloudflare R2 Backup | 2026-12-07 | **Accepted** |
 | [0015](0015-api-reliability-concurrency-and-kvm2-hardening.md) | การเสริมความเสถียรของ API, การจัดการ Concurrency/Integrity ฐานข้อมูล และการ Hardening โครงสร้างพื้นฐาน Hostinger KVM 2 | 2026-12-07 | **Accepted** |
 | [0016](0016-flutter-mobile-production-grade-hardening.md) | การยกระดับแอปพลิเคชัน Flutter Mobile สู่ระดับ Production-Grade (Auth/Sync, Reading/Printing/Camera และ Native Android Bluetooth/Release Security) | 2026-12-07 | **Accepted** |
+| [0017](0017-multi-tab-concurrency-and-optimistic-locking.md) | ระบบป้องกันการบันทึกพร้อมกันข้ามแท็บและข้ามหน้าจอ (Multi-Tab Concurrency, Optimistic Locking & Cross-Tab Sync) | 2026-12-08 | **Accepted** |
 
 ---
 
