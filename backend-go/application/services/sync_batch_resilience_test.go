@@ -22,27 +22,31 @@ func TestSyncOfflineReadings_IsolatesInvalidItemsWithoutAbortingValidItems(t *te
 		Roles:   []string{application.RoleTabwaterStaff},
 	}
 
+	pNew, err := repo.CreatePeriod(context.Background(), orgID, application.CreateInvoicePeriodCommand{PeriodName: "12/2569"})
+	if err != nil {
+		t.Fatalf("create fresh period: %v", err)
+	}
 	res, err := svc.SyncOfflineReadings(context.Background(), claims, application.OfflineSyncBatchCommand{
 		Readings: []application.RecordMeterReadingCommand{
 			{
 				ClientReadingID: "batch-ok-1",
 				InvoiceNo:       "INV-BATCH-OK-1",
 				MeterID:         1,
-				PeriodID:        1,
+				PeriodID:        pNew.ID,
 				CurrentMeter:    140, // valid (> 120)
 			},
 			{
 				ClientReadingID: "batch-bad-lower",
 				InvoiceNo:       "INV-BATCH-BAD-1",
 				MeterID:         2,
-				PeriodID:        1,
+				PeriodID:        pNew.ID,
 				CurrentMeter:    10, // invalid (< 85)
 			},
 			{
 				ClientReadingID: "batch-bad-missing",
 				InvoiceNo:       "INV-BATCH-BAD-2",
 				MeterID:         999999, // does not exist
-				PeriodID:        1,
+				PeriodID:        pNew.ID,
 				CurrentMeter:    50,
 			},
 		},

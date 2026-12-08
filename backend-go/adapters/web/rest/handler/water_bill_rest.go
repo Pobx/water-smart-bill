@@ -548,6 +548,26 @@ func (h *WaterBillRestHandler) RecordMeterReading(c echo.Context) error {
 	return c.JSON(http.StatusCreated, inv)
 }
 
+func (h *WaterBillRestHandler) UpdateMeterReading(c echo.Context) error {
+	invoiceID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || invoiceID <= 0 {
+		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid invoice id")
+	}
+	reqDTO := dto.NewUpdateMeterReadingDTO()
+	if err := reqDTO.Bind(c); err != nil {
+		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid JSON body")
+	}
+	cmd, err := reqDTO.ConvertToEntity()
+	if err != nil {
+		return MapDomainError(c, err)
+	}
+	updated, err := h.Service.UpdateMeterReading(c.Request().Context(), GetClaims(c), invoiceID, cmd)
+	if err != nil {
+		return MapDomainError(c, err)
+	}
+	return c.JSON(http.StatusOK, updated)
+}
+
 func (h *WaterBillRestHandler) SyncOfflineReadings(c echo.Context) error {
 	reqDTO := dto.NewOfflineSyncBatchDTO()
 	if err := reqDTO.Bind(c); err != nil {
@@ -703,7 +723,13 @@ func (h *WaterBillRestHandler) RestoreMeter(c echo.Context) error {
 	if id == "" {
 		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid debt notice id")
 	}
-	updated, err := h.Service.RestoreMeter(c.Request().Context(), GetClaims(c), id)
+	var body struct {
+		Version *int64 `json:"version,omitempty"`
+	}
+	if c.Request().ContentLength != 0 && c.Request().Body != nil {
+		_ = c.Bind(&body)
+	}
+	updated, err := h.Service.RestoreMeter(c.Request().Context(), GetClaims(c), id, body.Version)
 	if err != nil {
 		return MapDomainError(c, err)
 	}
@@ -866,12 +892,17 @@ func (h *WaterBillRestHandler) CreateIncident(c echo.Context) error {
 		return WriteProblem(c, http.StatusBadRequest, "Bad Request", "invalid multipart photo upload")
 	}
 
+	idemKey := strings.TrimSpace(c.Request().Header.Get("Idempotency-Key"))
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(c.FormValue("idempotency_key"))
+	}
 	cmd := application.CreateIncidentCommand{
-		IncidentType: incidentType,
-		Description:  description,
-		Lat:          latPtr,
-		Lng:          lngPtr,
-		PhotoURL:     photoURL,
+		IncidentType:   incidentType,
+		Description:    description,
+		Lat:            latPtr,
+		Lng:            lngPtr,
+		PhotoURL:       photoURL,
+		IdempotencyKey: idemKey,
 	}
 	inc, err := h.Service.CreateIncident(c.Request().Context(), GetClaims(c), cmd)
 	if err != nil {

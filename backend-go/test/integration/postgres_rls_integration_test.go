@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pobx/water-smart-bill/backend-go/adapters/sqldb"
+	"github.com/pobx/water-smart-bill/backend-go/application"
 )
 
 // TestPostgresRLSIsolationAndConcurrency runs against a real PostgreSQL instance
@@ -197,8 +200,8 @@ func TestPostgresRLSIsolationAndConcurrency(t *testing.T) {
 						lastmeter, currentmeter, water_used, inv_type,
 						paid, reserve_meter, vat, totalpaid, status
 					) VALUES (
-						$1, $2, 1, 1, 1,
-						120, 130, 10, 'r',
+						$1, $2, 1, 2, 1,
+						85, 95, 10, 'r',
 						50, 10, 4.2, 64.2, 'invoice'
 					)
 					ON CONFLICT (client_reading_id) DO NOTHING
@@ -221,6 +224,101 @@ func TestPostgresRLSIsolationAndConcurrency(t *testing.T) {
 		}
 		if persisted != 1 {
 			t.Fatalf("expected exactly 1 invoice for client_reading_id=%s, got %d", syncID, persisted)
+		}
+	})
+
+	t.Run("ConcurrentMultiTabPeriodConflictAndOptimisticLock", func(t *testing.T) {
+		store, err := sqldb.NewStore(ctx, adminDSN, "")
+		if err != nil {
+			t.Fatalf("create sqldb store: %v", err)
+		}
+		defer store.Close()
+		orgID := int64(1)
+
+		// Create a fresh active period for this race test
+		p, err := store.CreatePeriod(ctx, orgID, application.CreateInvoicePeriodCommand{
+			PeriodName: fmt.Sprintf("RACE-%d", time.Now().UnixNano()),
+		})
+		if err != nil {
+			t.Fatalf("create race period: %v", err)
+		}
+
+		// 1. Fire 5 concurrent RecordMeterReading calls with DIFFERENT client_reading_id for same (meter=1, period=p.ID)
+		const workers = 5
+		startCh := make(chan struct{})
+		var wg sync.WaitGroup
+		type resItem struct {
+			inv application.WaterInvoice
+			err error
+		}
+		resCh := make(chan resItem, workers)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-startCh
+				inv, recErr := store.RecordMeterReading(ctx, orgID, 1, application.RecordMeterReadingCommand{
+					ClientReadingID: fmt.Sprintf("race-tab-%d-%d", time.Now().UnixNano(), idx),
+					InvoiceNo:       fmt.Sprintf("INV-MULTITAB-%d-%d", time.Now().UnixNano(), idx),
+					MeterID:         1,
+					PeriodID:        p.ID,
+					CurrentMeter:    150 + float64(idx),
+				})
+				resCh <- resItem{inv: inv, err: recErr}
+			}(i)
+		}
+		close(startCh)
+		wg.Wait()
+		close(resCh)
+
+		var okCount, conflictCount int
+		var winnerInv application.WaterInvoice
+		for r := range resCh {
+			if r.err == nil {
+				okCount++
+				winnerInv = r.inv
+			} else if errors.Is(r.err, application.ErrConflict) {
+				conflictCount++
+			} else {
+				t.Fatalf("unexpected error in concurrent RecordMeterReading: %v", r.err)
+			}
+		}
+		if okCount != 1 || conflictCount != workers-1 {
+			t.Fatalf("expected 1 success and %d conflicts, got ok=%d conflict=%d", workers-1, okCount, conflictCount)
+		}
+
+		// 2. Concurrent UpdateMeterReading with same version=1 -> 1 success, 4 conflicts
+		startUpd := make(chan struct{})
+		updCh := make(chan error, workers)
+		ver1 := winnerInv.Version
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-startUpd
+				_, uErr := store.UpdateMeterReading(ctx, &orgID, winnerInv.ID, application.UpdateMeterReadingCommand{
+					CurrentMeter: winnerInv.CurrentMeter + float64(idx+1),
+					Version:      &ver1,
+				})
+				updCh <- uErr
+			}(i)
+		}
+		close(startUpd)
+		wg.Wait()
+		close(updCh)
+
+		okCount, conflictCount = 0, 0
+		for uErr := range updCh {
+			if uErr == nil {
+				okCount++
+			} else if errors.Is(uErr, application.ErrConflict) {
+				conflictCount++
+			} else {
+				t.Fatalf("unexpected error in concurrent UpdateMeterReading: %v", uErr)
+			}
+		}
+		if okCount != 1 || conflictCount != workers-1 {
+			t.Fatalf("expected 1 update success and %d version conflicts, got ok=%d conflict=%d", workers-1, okCount, conflictCount)
 		}
 	})
 }

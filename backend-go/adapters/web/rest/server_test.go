@@ -852,12 +852,20 @@ func TestGetOutstandingBalance_ReturnsUnpaidInvoices(t *testing.T) {
 	})
 
 	// User 1 already has 1 unpaid invoice (ID 1, TotalPaid 101.65) in memory.NewStore().
-	// Record 2 more invoices for meter 1 (User 1), then pay 1 of them -> 3 total, 2 unpaid.
-	createReading := func(invNo string, currentMeter float64) application.WaterInvoice {
+	// Record 2 more invoices for meter 1 (User 1) across 2 new active periods, then pay 1 of them -> 3 total, 2 unpaid.
+	pA, err := repo.CreatePeriod(context.Background(), 1, application.CreateInvoicePeriodCommand{PeriodName: "12/2569"})
+	if err != nil {
+		t.Fatalf("create period A: %v", err)
+	}
+	pB, err := repo.CreatePeriod(context.Background(), 1, application.CreateInvoicePeriodCommand{PeriodName: "01/2570"})
+	if err != nil {
+		t.Fatalf("create period B: %v", err)
+	}
+	createReading := func(invNo string, periodID int64, currentMeter float64) application.WaterInvoice {
 		body, _ := json.Marshal(map[string]any{
 			"inv_no":        invNo,
 			"meter_id":      1,
-			"period_id":     1,
+			"period_id":     periodID,
 			"current_meter": currentMeter,
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/tabwater/readings", bytes.NewReader(body))
@@ -875,8 +883,8 @@ func TestGetOutstandingBalance_ReturnsUnpaidInvoices(t *testing.T) {
 		return inv
 	}
 
-	invA := createReading("INV-OUT-001", 130)
-	invB := createReading("INV-OUT-002", 140)
+	invA := createReading("INV-OUT-001", pA.ID, 130)
+	invB := createReading("INV-OUT-002", pB.ID, 140)
 
 	// Pay invB so only invoice 1 and invA remain unpaid
 	payReq := httptest.NewRequest(http.MethodPost, "/api/v1/tabwater/invoices/"+strconv.FormatInt(invB.ID, 10)+"/pay", strings.NewReader(`{"payment_method":"cash"}`))
@@ -933,11 +941,15 @@ func TestPayInvoicesBulk_AtomicSuccess(t *testing.T) {
 		UploadDir:    t.TempDir(),
 	})
 
-	// Create a second unpaid invoice for User 1 (meter 1)
+	// Create a second unpaid invoice for User 1 (meter 1) in a new active period
+	pBulk, err := repo.CreatePeriod(context.Background(), 1, application.CreateInvoicePeriodCommand{PeriodName: "12/2569"})
+	if err != nil {
+		t.Fatalf("create bulk period: %v", err)
+	}
 	readBody, _ := json.Marshal(map[string]any{
 		"inv_no":        "INV-BULK-001",
 		"meter_id":      1,
-		"period_id":     1,
+		"period_id":     pBulk.ID,
 		"current_meter": 135,
 	})
 	readReq := httptest.NewRequest(http.MethodPost, "/api/v1/tabwater/readings", bytes.NewReader(readBody))
