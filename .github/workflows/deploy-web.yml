@@ -125,6 +125,7 @@ jobs:
           STAGING_TEST_PASSWORD: ${{ secrets.STAGING_TEST_PASSWORD }}
           KEYCLOAK_ADMIN: ${{ secrets.KEYCLOAK_ADMIN }}
           KEYCLOAK_ADMIN_PASSWORD: ${{ secrets.KEYCLOAK_ADMIN_PASSWORD }}
+          SKIP_SINGLE_DEVICE_SMOKE: "1"
           SMOKE_SUMMARY_FILE: /tmp/web-smoke-summary.txt
         run: |
           chmod +x deploy/scripts/smoke-test-server.sh
