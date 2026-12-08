@@ -27,7 +27,7 @@ services:
       - -c
       - |
         umask 077
-        printf 'user default off\nuser backend on >%s ~blacklist:* ~active_session:* +ping +get +setex +exists +del\n' "$$REDIS_PASSWORD" > /tmp/users.acl
+        printf 'user default off\nuser backend on >%s ~blacklist:* ~active_session:* +ping +get +set +setex +exists +del\n' "$$REDIS_PASSWORD" > /tmp/users.acl
         exec redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy volatile-ttl --aclfile /tmp/users.acl
     volumes:
       - redis_data:/data

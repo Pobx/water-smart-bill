@@ -107,7 +107,15 @@ func (s *Store) RegisterSession(ctx context.Context, userSub, deviceID, jti stri
 			TTL: time.Duration(seconds) * time.Second,
 		}).Result()
 		if err != nil && !errors.Is(err, redis.Nil) {
-			return nil, err
+			// Fallback for Redis ACLs that grant +get +setex without +set (SET ... GET EX).
+			if strings.Contains(strings.ToUpper(err.Error()), "NOPERM") {
+				prevRaw, _ = s.client.Get(ctx, redisKey(sub)).Result()
+				if setErr := s.client.SetEx(ctx, redisKey(sub), string(raw), time.Duration(seconds)*time.Second).Err(); setErr != nil {
+					return nil, setErr
+				}
+			} else {
+				return nil, err
+			}
 		}
 		if prevRaw != "" {
 			var prev ports.ActiveSession
