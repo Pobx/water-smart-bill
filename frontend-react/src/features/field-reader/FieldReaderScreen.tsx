@@ -35,6 +35,8 @@ export function FieldReaderScreen({
   setOcrHintInput,
   ocrStatusMsg,
   offlineQueue,
+  isSubmitting,
+  readingError,
   activeThermalBill,
   setActiveThermalBill,
   bluetoothPrintStatus,
@@ -352,13 +354,25 @@ export function FieldReaderScreen({
               </div>
             </div>
 
+            {readingError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700"
+              >
+                ⚠️ {readingError}
+              </div>
+            )}
+
             <button
               type="submit"
-              className="w-full rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-slate-800"
+              disabled={isSubmitting}
+              className="w-full rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {editingInvoice
-                ? '💾 บันทึกการแก้ไขมิเตอร์ & พิมพ์บิลใหม่ (ESC/POS)'
-                : '🖨️ บันทึกมิเตอร์ & พิมพ์บิล Bluetooth (ESC/POS)'}
+              {isSubmitting
+                ? 'กำลังบันทึกข้อมูล...'
+                : editingInvoice
+                  ? '💾 บันทึกการแก้ไขมิเตอร์ & พิมพ์บิลใหม่ (ESC/POS)'
+                  : '🖨️ บันทึกมิเตอร์ & พิมพ์บิล Bluetooth (ESC/POS)'}
             </button>
           </form>
         </div>

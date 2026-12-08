@@ -1,12 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   calculateProgressiveWaterBill,
   type RateTier,
 } from '@/features/billing/utils/waterBillCalculator'
 import {
-  enqueueOfflineReading,
+  enqueueOfflineReadingLocked,
   getOfflineQueue,
   markReadingsSynced,
+  markReadingsSyncedLocked,
   type OfflineReadingRecord,
 } from '@/features/offline/offlineStore'
 import { type ThermalBillPayload } from '@/features/printer/escpos'
@@ -15,8 +16,11 @@ import {
   extractMeterReadingFromHint,
   validateMeterImageFile,
 } from '@/features/ocr/meterOcr'
+import { isConflictError } from '@/shared/api/httpClient'
+import { broadcastDomainChange, useCrossTabSync } from '@/shared/sync/crossTabSync'
 import type {
   InvoiceItem,
+  InvoicePeriodItem,
   MeterReadingStatusItem,
   MeterRoute,
   OrganizationInfo,
@@ -61,6 +65,9 @@ export function useFieldReader({
   const [ocrStatusMsg, setOcrStatusMsg] = useState<string>('')
   const [ocrConfidence, setOcrConfidence] = useState<number>(98.4)
   const [offlineQueue, setOfflineQueue] = useState<OfflineReadingRecord[]>(() => getOfflineQueue())
+  const [periodObjects, setPeriodObjects] = useState<InvoicePeriodItem[]>([])
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [readingError, setReadingError] = useState<string | null>(null)
   const [activeThermalBill, setActiveThermalBill] = useState<ThermalBillPayload | null>(null)
   const [bluetoothPrintStatus, setBluetoothPrintStatus] = useState<string>('')
 
@@ -119,10 +126,43 @@ export function useFieldReader({
       ? meters
       : remoteRouteMeters ?? meters.filter((m) => m.route_id === selectedRouteId)
 
+  // Load billing periods when authenticated so selectedPeriodId uses authoritative DB IDs
+  useEffect(() => {
+    if (!token) return
+    let active = true
+    fieldReaderApi
+      .fetchPeriods(token)
+      .then((items) => {
+        if (active && items.length > 0) {
+          setPeriodObjects(items)
+        }
+      })
+      .catch(() => {
+        // Fallback to local periods list
+      })
+    return () => {
+      active = false
+    }
+  }, [token])
+
   // Current (unfinalized) period is periods[0]
   const isCurrentPeriodEditable = selectedPeriod === (periods[0] ?? '11/2569')
+  const matchedPeriodObj = periodObjects.find((p) => p.period_name === selectedPeriod)
   const periodIndex = periods.indexOf(selectedPeriod)
-  const selectedPeriodId = periodIndex >= 0 ? periodIndex + 1 : 1
+  const selectedPeriodId = matchedPeriodObj?.id ?? (periodIndex >= 0 ? periodIndex + 1 : 1)
+
+  const reloadRemoteReadings = useCallback(async () => {
+    setOfflineQueue(getOfflineQueue())
+    try {
+      const items = await fieldReaderApi.fetchReadings(
+        { periodId: selectedPeriodId, routeId: selectedRouteId },
+        token,
+      )
+      setRemoteReadings(items)
+    } catch {
+      setRemoteReadings(null)
+    }
+  }, [selectedPeriodId, selectedRouteId, token])
 
   // Fetch remote recorded/pending readings when online/token available, with offline fallback
   useEffect(() => {
@@ -143,6 +183,10 @@ export function useFieldReader({
       active = false
     }
   }, [selectedPeriodId, selectedRouteId, token])
+
+  useCrossTabSync(['readings', 'offline_queue', 'rate_config'], () => {
+    void reloadRemoteReadings()
+  }, Boolean(token))
 
   // Reset edit mode when switching billing period or route
   useEffect(() => {
@@ -193,6 +237,7 @@ export function useFieldReader({
           ocr_confidence: 0,
           status: item.invoice_status === 'paid' ? 'paid' : 'invoice',
           recorded_at: item.recorded_at ?? '',
+          version: item.version,
         })
       }
     }
@@ -420,26 +465,198 @@ export function useFieldReader({
     )
   }
 
-  function handleRecordReadingAndOpenBluetooth(e: React.FormEvent) {
+  async function handleRecordReadingAndOpenBluetooth(e: React.FormEvent) {
     e.preventDefault()
-    if (!activeMeter) return
+    if (!activeMeter || isSubmitting) return
+    setIsSubmitting(true)
+    setReadingError(null)
     const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ')
 
-    if (
-      editingInvoice &&
-      isCurrentPeriodEditable &&
-      editingInvoice.status !== 'paid' &&
-      editingInvoice.meter_id === activeMeter.meter_id
-    ) {
-      const queuedEdit = enqueueOfflineReading({
-        inv_no: editingInvoice.inv_no,
+    try {
+      if (
+        editingInvoice &&
+        isCurrentPeriodEditable &&
+        editingInvoice.status !== 'paid' &&
+        editingInvoice.meter_id === activeMeter.meter_id
+      ) {
+        if (token && !isOfflineMode) {
+          const updatedFromServer = await fieldReaderApi.updateMeterReading(
+            editingInvoice.id,
+            {
+              current_meter: currentReadingNum,
+              ocr_text: String(currentReadingNum).padStart(5, '0'),
+              ocr_confidence: ocrConfidence,
+              version: editingInvoice.version,
+            },
+            token,
+          )
+          setInvoices((prev) => {
+            const exists = prev.some((inv) => inv.id === updatedFromServer.id)
+            return exists
+              ? prev.map((inv) => (inv.id === updatedFromServer.id ? updatedFromServer : inv))
+              : [updatedFromServer, ...prev]
+          })
+          setMeters(
+            meters.map((m) =>
+              m.meter_id === activeMeter.meter_id
+                ? { ...m, last_meter_recording: updatedFromServer.currentmeter }
+                : m,
+            ),
+          )
+          setEditingInvoiceId(null)
+          setActiveThermalBill({
+            orgName: orgInfo.org_name,
+            invNo: updatedFromServer.inv_no,
+            periodName: selectedPeriod,
+            meterNumber: activeMeter.meternumber,
+            homeownerName: activeMeter.homeowner_name,
+            houseNo: `${activeMeter.house_no} ${activeMeter.zone_name}`,
+            lastMeter: updatedFromServer.lastmeter,
+            currentMeter: updatedFromServer.currentmeter,
+            waterUsed: updatedFromServer.water_used,
+            waterCharge: updatedFromServer.paid,
+            reserveFee: updatedFromServer.reserve_meter,
+            vat: updatedFromServer.vat,
+            totalPaid: updatedFromServer.totalpaid,
+            status: updatedFromServer.status,
+            recordedAt: updatedFromServer.recorded_at || nowStr,
+          })
+          setBluetoothPrintStatus('')
+          broadcastDomainChange('readings')
+          broadcastDomainChange('invoices')
+          void reloadRemoteReadings()
+          return
+        }
+
+        const queuedEdit = await enqueueOfflineReadingLocked({
+          inv_no: editingInvoice.inv_no,
+          meter_id: activeMeter.meter_id,
+          meternumber: activeMeter.meternumber,
+          homeowner_name: activeMeter.homeowner_name,
+          house_no: activeMeter.house_no,
+          period_id: selectedPeriodId,
+          period_name: selectedPeriod,
+          last_meter: effectiveLastMeter,
+          current_meter: currentReadingNum,
+          water_used: liveBreakdown.units_used,
+          paid: liveBreakdown.water_charge,
+          reserve_meter: liveBreakdown.reserve_fee,
+          vat: liveBreakdown.vat_amount,
+          totalpaid: liveBreakdown.total_payable,
+          reading_photo_url: '',
+          ocr_text: String(currentReadingNum).padStart(5, '0'),
+          ocr_confidence: ocrConfidence,
+        })
+        setOfflineQueue(getOfflineQueue())
+
+        const updatedInv: InvoiceItem = {
+          ...editingInvoice,
+          client_reading_id: queuedEdit.client_reading_id,
+          lastmeter: effectiveLastMeter,
+          currentmeter: currentReadingNum,
+          water_used: liveBreakdown.units_used,
+          paid: liveBreakdown.water_charge,
+          reserve_meter: liveBreakdown.reserve_fee,
+          vat: liveBreakdown.vat_amount,
+          totalpaid: liveBreakdown.total_payable,
+          reading_photo_url: '',
+          ocr_text: String(currentReadingNum).padStart(5, '0'),
+          ocr_confidence: ocrConfidence,
+          recorded_at: nowStr,
+        }
+        setInvoices((prev) => {
+          const exists = prev.some((inv) => inv.id === editingInvoice.id)
+          return exists
+            ? prev.map((inv) => (inv.id === editingInvoice.id ? updatedInv : inv))
+            : [updatedInv, ...prev]
+        })
+        setMeters(
+          meters.map((m) =>
+            m.meter_id === activeMeter.meter_id ? { ...m, last_meter_recording: currentReadingNum } : m,
+          ),
+        )
+        setEditingInvoiceId(null)
+        setActiveThermalBill({
+          orgName: orgInfo.org_name,
+          invNo: updatedInv.inv_no,
+          periodName: selectedPeriod,
+          meterNumber: activeMeter.meternumber,
+          homeownerName: activeMeter.homeowner_name,
+          houseNo: `${activeMeter.house_no} ${activeMeter.zone_name}`,
+          lastMeter: effectiveLastMeter,
+          currentMeter: currentReadingNum,
+          waterUsed: liveBreakdown.units_used,
+          waterCharge: liveBreakdown.water_charge,
+          reserveFee: liveBreakdown.reserve_fee,
+          vat: liveBreakdown.vat_amount,
+          totalPaid: liveBreakdown.total_payable,
+          status: updatedInv.status,
+          recordedAt: nowStr,
+        })
+        setBluetoothPrintStatus('')
+        return
+      }
+
+      const invNo = `INV-${new Date().getFullYear() + 543}-${String(selectedPeriodId).padStart(2, '0')}-${String(activeMeter.meter_id).padStart(4, '0')}-${String(Date.now()).slice(-4)}`
+
+      if (token && !isOfflineMode) {
+        const clientReadingId = `web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        const created = await fieldReaderApi.recordMeterReading(
+          {
+            client_reading_id: clientReadingId,
+            inv_no: invNo,
+            meter_id: activeMeter.meter_id,
+            period_id: selectedPeriodId,
+            current_meter: currentReadingNum,
+            reading_photo_url: '',
+            ocr_text: String(currentReadingNum).padStart(5, '0'),
+            ocr_confidence: ocrConfidence,
+            recorded_at: new Date().toISOString(),
+          },
+          token,
+          clientReadingId,
+        )
+        setInvoices([created, ...invoices])
+        setMeters(
+          meters.map((m) =>
+            m.meter_id === activeMeter.meter_id
+              ? { ...m, last_meter_recording: created.currentmeter }
+              : m,
+          ),
+        )
+        setActiveThermalBill({
+          orgName: orgInfo.org_name,
+          invNo: created.inv_no,
+          periodName: selectedPeriod,
+          meterNumber: activeMeter.meternumber,
+          homeownerName: activeMeter.homeowner_name,
+          houseNo: `${activeMeter.house_no} ${activeMeter.zone_name}`,
+          lastMeter: created.lastmeter,
+          currentMeter: created.currentmeter,
+          waterUsed: created.water_used,
+          waterCharge: created.paid,
+          reserveFee: created.reserve_meter,
+          vat: created.vat,
+          totalPaid: created.totalpaid,
+          status: created.status,
+          recordedAt: created.recorded_at || nowStr,
+        })
+        setBluetoothPrintStatus('')
+        broadcastDomainChange('readings')
+        broadcastDomainChange('invoices')
+        void reloadRemoteReadings()
+        return
+      }
+
+      const queued = await enqueueOfflineReadingLocked({
+        inv_no: invNo,
         meter_id: activeMeter.meter_id,
         meternumber: activeMeter.meternumber,
         homeowner_name: activeMeter.homeowner_name,
         house_no: activeMeter.house_no,
         period_id: selectedPeriodId,
         period_name: selectedPeriod,
-        last_meter: effectiveLastMeter,
+        last_meter: activeMeter.last_meter_recording,
         current_meter: currentReadingNum,
         water_used: liveBreakdown.units_used,
         paid: liveBreakdown.water_charge,
@@ -450,12 +667,20 @@ export function useFieldReader({
         ocr_text: String(currentReadingNum).padStart(5, '0'),
         ocr_confidence: ocrConfidence,
       })
+
       setOfflineQueue(getOfflineQueue())
 
-      const updatedInv: InvoiceItem = {
-        ...editingInvoice,
-        client_reading_id: queuedEdit.client_reading_id,
-        lastmeter: effectiveLastMeter,
+      const newInv: InvoiceItem = {
+        id: invoices.length + 1,
+        inv_no: invNo,
+        client_reading_id: queued.client_reading_id,
+        period_name: selectedPeriod,
+        meter_id: activeMeter.meter_id,
+        meternumber: activeMeter.meternumber,
+        homeowner_name: activeMeter.homeowner_name,
+        house_no: activeMeter.house_no,
+        zone_name: activeMeter.zone_name,
+        lastmeter: activeMeter.last_meter_recording,
         currentmeter: currentReadingNum,
         water_used: liveBreakdown.units_used,
         paid: liveBreakdown.water_charge,
@@ -463,123 +688,91 @@ export function useFieldReader({
         vat: liveBreakdown.vat_amount,
         totalpaid: liveBreakdown.total_payable,
         reading_photo_url: '',
-        ocr_text: String(currentReadingNum).padStart(5, '0'),
+        ocr_text: queued.ocr_text,
         ocr_confidence: ocrConfidence,
+        status: 'invoice',
         recorded_at: nowStr,
       }
-      setInvoices((prev) => {
-        const exists = prev.some((inv) => inv.id === editingInvoice.id)
-        return exists
-          ? prev.map((inv) => (inv.id === editingInvoice.id ? updatedInv : inv))
-          : [updatedInv, ...prev]
-      })
+      setInvoices([newInv, ...invoices])
       setMeters(
         meters.map((m) =>
           m.meter_id === activeMeter.meter_id ? { ...m, last_meter_recording: currentReadingNum } : m,
         ),
       )
-      setEditingInvoiceId(null)
+
       setActiveThermalBill({
         orgName: orgInfo.org_name,
-        invNo: updatedInv.inv_no,
+        invNo,
         periodName: selectedPeriod,
         meterNumber: activeMeter.meternumber,
         homeownerName: activeMeter.homeowner_name,
         houseNo: `${activeMeter.house_no} ${activeMeter.zone_name}`,
-        lastMeter: effectiveLastMeter,
+        lastMeter: activeMeter.last_meter_recording,
         currentMeter: currentReadingNum,
         waterUsed: liveBreakdown.units_used,
         waterCharge: liveBreakdown.water_charge,
         reserveFee: liveBreakdown.reserve_fee,
         vat: liveBreakdown.vat_amount,
         totalPaid: liveBreakdown.total_payable,
-        status: updatedInv.status,
+        status: 'invoice',
         recordedAt: nowStr,
       })
       setBluetoothPrintStatus('')
+    } catch (err) {
+      if (isConflictError(err)) {
+        setReadingError(
+          editingInvoice
+            ? 'บิลนี้ถูกแก้ไขหรือชำระเงินแล้วจากหน้าจออื่น ระบบได้อัปเดตข้อมูลล่าสุดแล้ว'
+            : 'มิเตอร์นี้ถูกบันทึกในรอบบิลนี้แล้วจากหน้าจออื่น ระบบได้อัปเดตข้อมูลล่าสุดแล้ว',
+        )
+        setEditingInvoiceId(null)
+        void reloadRemoteReadings()
+      } else {
+        setReadingError(err instanceof Error ? err.message : 'ไม่สามารถบันทึกเลขมิเตอร์ได้')
+      }
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  async function handleSyncOfflineQueue() {
+    if (isSubmitting) return
+    const pendingItems = offlineQueue.filter((r) => r.sync_status === 'pending')
+    if (pendingItems.length === 0) return
+
+    if (!token) {
+      markReadingsSynced(pendingItems.map((r) => r.client_reading_id))
+      setOfflineQueue(getOfflineQueue())
       return
     }
 
-    const invNo = `INV-2569-${String(invoices.length + 1).padStart(4, '0')}`
-
-    const queued = enqueueOfflineReading({
-      inv_no: invNo,
-      meter_id: activeMeter.meter_id,
-      meternumber: activeMeter.meternumber,
-      homeowner_name: activeMeter.homeowner_name,
-      house_no: activeMeter.house_no,
-      period_id: 1,
-      period_name: selectedPeriod,
-      last_meter: activeMeter.last_meter_recording,
-      current_meter: currentReadingNum,
-      water_used: liveBreakdown.units_used,
-      paid: liveBreakdown.water_charge,
-      reserve_meter: liveBreakdown.reserve_fee,
-      vat: liveBreakdown.vat_amount,
-      totalpaid: liveBreakdown.total_payable,
-      reading_photo_url: '',
-      ocr_text: String(currentReadingNum).padStart(5, '0'),
-      ocr_confidence: ocrConfidence,
-    })
-
-    setOfflineQueue(getOfflineQueue())
-
-    const newInv: InvoiceItem = {
-      id: invoices.length + 1,
-      inv_no: invNo,
-      client_reading_id: queued.client_reading_id,
-      period_name: selectedPeriod,
-      meter_id: activeMeter.meter_id,
-      meternumber: activeMeter.meternumber,
-      homeowner_name: activeMeter.homeowner_name,
-      house_no: activeMeter.house_no,
-      zone_name: activeMeter.zone_name,
-      lastmeter: activeMeter.last_meter_recording,
-      currentmeter: currentReadingNum,
-      water_used: liveBreakdown.units_used,
-      paid: liveBreakdown.water_charge,
-      reserve_meter: liveBreakdown.reserve_fee,
-      vat: liveBreakdown.vat_amount,
-      totalpaid: liveBreakdown.total_payable,
-      reading_photo_url: '',
-      ocr_text: queued.ocr_text,
-      ocr_confidence: ocrConfidence,
-      status: 'invoice',
-      recorded_at: nowStr,
+    setIsSubmitting(true)
+    setReadingError(null)
+    try {
+      const res = await fieldReaderApi.syncOfflineReadings(pendingItems, token)
+      const syncedClientIDs = (res.invoices ?? [])
+        .map((inv) => inv.client_reading_id)
+        .filter((id): id is string => Boolean(id))
+      if (syncedClientIDs.length > 0) {
+        await markReadingsSyncedLocked(syncedClientIDs)
+      }
+      setOfflineQueue(getOfflineQueue())
+      if (res.failed_items && res.failed_items.length > 0) {
+        const dupCount = res.failed_items.filter((f) => f.code === 'DUPLICATE_PERIOD_READING').length
+        setReadingError(
+          dupCount > 0
+            ? `ซิงค์สำเร็จ ${res.synced_count} รายการ, พบ ${dupCount} รายการที่ถูกบันทึกไปแล้วในรอบบิลนี้จากหน้าจออื่น`
+            : `ซิงค์สำเร็จ ${res.synced_count} รายการ, ล้มเหลว ${res.failed_items.length} รายการ`,
+        )
+      }
+      broadcastDomainChange('readings')
+      broadcastDomainChange('invoices')
+      void reloadRemoteReadings()
+    } catch (err) {
+      setReadingError(err instanceof Error ? err.message : 'ไม่สามารถซิงค์ข้อมูลออฟไลน์ได้')
+    } finally {
+      setIsSubmitting(false)
     }
-    setInvoices([newInv, ...invoices])
-    setMeters(
-      meters.map((m) =>
-        m.meter_id === activeMeter.meter_id ? { ...m, last_meter_recording: currentReadingNum } : m,
-      ),
-    )
-
-    setActiveThermalBill({
-      orgName: orgInfo.org_name,
-      invNo,
-      periodName: selectedPeriod,
-      meterNumber: activeMeter.meternumber,
-      homeownerName: activeMeter.homeowner_name,
-      houseNo: `${activeMeter.house_no} ${activeMeter.zone_name}`,
-      lastMeter: activeMeter.last_meter_recording,
-      currentMeter: currentReadingNum,
-      waterUsed: liveBreakdown.units_used,
-      waterCharge: liveBreakdown.water_charge,
-      reserveFee: liveBreakdown.reserve_fee,
-      vat: liveBreakdown.vat_amount,
-      totalPaid: liveBreakdown.total_payable,
-      status: 'invoice',
-      recordedAt: nowStr,
-    })
-    setBluetoothPrintStatus('')
-  }
-
-  function handleSyncOfflineQueue() {
-    const pendingIds = offlineQueue
-      .filter((r) => r.sync_status === 'pending')
-      .map((r) => r.client_reading_id)
-    markReadingsSynced(pendingIds)
-    setOfflineQueue(getOfflineQueue())
   }
 
   return {
@@ -607,6 +800,8 @@ export function useFieldReader({
     setOcrHintInput,
     ocrStatusMsg,
     offlineQueue,
+    isSubmitting,
+    readingError,
     activeThermalBill,
     setActiveThermalBill,
     bluetoothPrintStatus,
