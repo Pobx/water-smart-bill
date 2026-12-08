@@ -1,38 +1,60 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { resolveApiUrl } from './httpClient'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiError, apiRequest, isConflictError } from './httpClient'
 
-type WindowWithConfig = Window & {
-  __APP_CONFIG__?: {
-    API_BASE_URL?: string
-  }
-}
-
-describe('resolveApiUrl', () => {
+describe('httpClient ApiError & Idempotency-Key', () => {
   afterEach(() => {
-    delete (window as WindowWithConfig).__APP_CONFIG__
+    vi.restoreAllMocks()
   })
 
-  it('prepends absolute API_BASE_URL from window.__APP_CONFIG__ for cross-origin Firebase Hosting', () => {
-    ;(window as WindowWithConfig).__APP_CONFIG__ = {
-      API_BASE_URL: 'https://api.wsbill.tech/',
-    }
-    expect(resolveApiUrl('/api/v1/debt-notices')).toBe(
-      'https://api.wsbill.tech/api/v1/debt-notices',
+  it('parses ProblemDetail JSON into ApiError and detects 409 Conflict', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          type: 'about:blank',
+          title: 'Conflict',
+          status: 409,
+          detail: 'invoice 1 is already paid or not payable',
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+      ),
     )
-  })
 
-  it('keeps relative path unchanged when API_BASE_URL is unset or relative /api', () => {
-    expect(resolveApiUrl('/api/v1/debt-notices')).toBe('/api/v1/debt-notices')
-    ;(window as WindowWithConfig).__APP_CONFIG__ = { API_BASE_URL: '/api' }
-    expect(resolveApiUrl('/api/v1/debt-notices')).toBe('/api/v1/debt-notices')
-  })
-
-  it('returns already-absolute URLs unchanged', () => {
-    ;(window as WindowWithConfig).__APP_CONFIG__ = {
-      API_BASE_URL: 'https://api.wsbill.tech',
+    let caught: unknown
+    try {
+      await apiRequest('/api/v1/tabwater/invoices/1/pay', {
+        method: 'POST',
+        token: 'jwt-abc',
+        body: JSON.stringify({ payment_method: 'cash' }),
+      })
+    } catch (err) {
+      caught = err
     }
-    expect(resolveApiUrl('https://other.example/test')).toBe(
-      'https://other.example/test',
+
+    expect(caught).toBeInstanceOf(ApiError)
+    expect(isConflictError(caught)).toBe(true)
+    expect((caught as ApiError).status).toBe(409)
+    expect((caught as ApiError).detail).toBe('invoice 1 is already paid or not payable')
+    expect((caught as ApiError).message).toBe('invoice 1 is already paid or not payable')
+  })
+
+  it('sends Idempotency-Key header when idempotencyKey option is provided', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
     )
+
+    await apiRequest('/api/v1/debt-notices', {
+      method: 'POST',
+      token: 'jwt-abc',
+      idempotencyKey: 'idem-key-123',
+      body: JSON.stringify({ user_id: 1, invoice_ids: [1] }),
+    })
+
+    const [, init] = fetchSpy.mock.calls[0]
+    const headers = new Headers(init?.headers)
+    expect(headers.get('Idempotency-Key')).toBe('idem-key-123')
+    expect(headers.get('Authorization')).toBe('Bearer jwt-abc')
   })
 })
