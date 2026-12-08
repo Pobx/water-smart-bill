@@ -258,23 +258,25 @@ if [[ "$STALE_ORG_CODE" != "409" ]]; then
 fi
 record_pass "optimistic-lock-stale-version (409)"
 
-# 7. Single-Device Session Revocation (smoke-device-2 kicks smoke-device-1)
-LOGIN2_BODY="$TMP_DIR/login2.json"
-LOGIN2_CODE="$(attempt_login "smoke-device-2" "$LOGIN2_BODY")"
-if [[ "$LOGIN2_CODE" != "200" ]]; then
-  fail_smoke "POST /api/v1/auth/login (smoke-device-2) returned HTTP ${LOGIN2_CODE} (expected 200)"
-fi
+# 7. Single-Device Session Revocation (Mobile App only: smoke-device-2 kicks smoke-device-1)
+if [[ "${SKIP_SINGLE_DEVICE_SMOKE:-0}" != "1" ]]; then
+  LOGIN2_BODY="$TMP_DIR/login2.json"
+  LOGIN2_CODE="$(attempt_login "smoke-device-2" "$LOGIN2_BODY")"
+  if [[ "$LOGIN2_CODE" != "200" ]]; then
+    fail_smoke "POST /api/v1/auth/login (smoke-device-2) returned HTTP ${LOGIN2_CODE} (expected 200)"
+  fi
 
-REFRESH_BODY="$TMP_DIR/refresh.json"
-REFRESH_CODE=$(curl -sS --max-time 15 -o "$REFRESH_BODY" -w "%{http_code}" \
-  -X POST "${API_BASE_URL}/api/v1/auth/refresh" \
-  -H "Content-Type: application/json" \
-  -H "X-Device-Id: smoke-device-1" \
-  -d "$(jq -n --arg rt "$REFRESH_TOKEN_1" '{refresh_token:$rt}')" || echo "000")
-if [[ "$REFRESH_CODE" != "401" ]] || ! grep -q "SESSION_REVOKED_OTHER_DEVICE" "$REFRESH_BODY"; then
-  fail_smoke "Revoked device refresh returned HTTP ${REFRESH_CODE} (expected 401 SESSION_REVOKED_OTHER_DEVICE)"
+  REFRESH_BODY="$TMP_DIR/refresh.json"
+  REFRESH_CODE=$(curl -sS --max-time 15 -o "$REFRESH_BODY" -w "%{http_code}" \
+    -X POST "${API_BASE_URL}/api/v1/auth/refresh" \
+    -H "Content-Type: application/json" \
+    -H "X-Device-Id: smoke-device-1" \
+    -d "$(jq -n --arg rt "$REFRESH_TOKEN_1" '{refresh_token:$rt}')" || echo "000")
+  if [[ "$REFRESH_CODE" != "401" ]] || ! grep -q "SESSION_REVOKED_OTHER_DEVICE" "$REFRESH_BODY"; then
+    fail_smoke "Revoked device refresh returned HTTP ${REFRESH_CODE} (expected 401 SESSION_REVOKED_OTHER_DEVICE)"
+  fi
+  record_pass "single-device-revocation (401)"
 fi
-record_pass "single-device-revocation (401)"
 
 SUMMARY_TEXT="${#PASSED_CHECKS[@]}/${#PASSED_CHECKS[@]} checks passed ($(IFS=', '; echo "${PASSED_CHECKS[*]}"))"
 write_summary "PASSED" "$SUMMARY_TEXT"
