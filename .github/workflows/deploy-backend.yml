@@ -169,6 +169,7 @@ jobs:
         env:
           API_BASE_URL: https://staging.api.wsbill.tech
           KEYCLOAK_PUBLIC_URL: https://staging.auth.wsbill.tech
+          KEYCLOAK_REALM: staging
           STAGING_TEST_USERNAME: ${{ secrets.STAGING_TEST_USERNAME || 'qa_automate_admin' }}
           STAGING_TEST_PASSWORD: ${{ secrets.STAGING_TEST_PASSWORD }}
           KEYCLOAK_ADMIN: ${{ secrets.KEYCLOAK_ADMIN }}
@@ -235,6 +236,7 @@ jobs:
             -d "$LOGIN_PAYLOAD")
 
           TOKEN=$(printf '%s' "$LOGIN_RESP" | jq -r '.access_token // empty')
+          REFRESH_TOKEN=$(printf '%s' "$LOGIN_RESP" | jq -r '.refresh_token // empty')
           if [[ -z "$TOKEN" ]]; then
             echo "[ERR] Failed to obtain access token from ${API_BASE_URL}/api/v1/auth/login" >&2
             echo "summary=FAILED: Staging login failed" >> "$GITHUB_OUTPUT"
@@ -242,6 +244,27 @@ jobs:
             exit 1
           fi
           echo "::add-mask::${TOKEN}"
+          if [[ -n "$REFRESH_TOKEN" ]]; then
+            echo "::add-mask::${REFRESH_TOKEN}"
+          fi
+
+          cleanup_k6_session() {
+            local tok="$TOKEN"
+            if [[ -n "$REFRESH_TOKEN" ]]; then
+              local refreshed
+              refreshed=$(curl -sS --max-time 10 -X POST "${API_BASE_URL}/api/v1/auth/refresh" \
+                -H 'Content-Type: application/json' \
+                -H "X-Device-Id: ${K6_DEVICE_ID}" \
+                -d "$(jq -n --arg rt "$REFRESH_TOKEN" '{refresh_token: $rt}')" | jq -r '.access_token // empty' 2>/dev/null || true)
+              if [[ -n "$refreshed" ]]; then
+                tok="$refreshed"
+              fi
+            fi
+            curl -sS --max-time 10 -o /dev/null -X POST "${API_BASE_URL}/api/v1/auth/logout" \
+              -H "Authorization: Bearer ${tok}" \
+              -H "X-Device-Id: ${K6_DEVICE_ID}" || true
+          }
+          trap cleanup_k6_session EXIT
 
           set +e
           k6 run \

@@ -127,6 +127,11 @@ if [[ -n "${CORS_ALLOWED_ORIGINS:-}" ]]; then
   fi
 fi
 
+REALM_CLIENT_SCOPES=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/client-scopes" \
+  -H "Authorization: Bearer ${ADMIN_TOKEN}")
+BASIC_SCOPE_ID=$(printf '%s' "$REALM_CLIENT_SCOPES" | jq -r '.[] | select(.name == "basic") | .id' | head -n 1)
+BASIC_HAS_SUB_MAPPER=$(printf '%s' "$REALM_CLIENT_SCOPES" | jq '[.[] | select(.name == "basic") | (.protocolMappers // [])[] | select(.protocolMapper == "oidc-sub-mapper" and ((.config["access.token.claim"] // "true") != "false"))] | length')
+
 for CLIENT_ID in "water-web" "water-mobile"; do
   CLIENT_UUID=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/clients?clientId=${CLIENT_ID}" \
     -H "Authorization: Bearer ${ADMIN_TOKEN}" | jq -r '.[0].id // empty')
@@ -134,8 +139,46 @@ for CLIENT_ID in "water-web" "water-mobile"; do
     continue
   fi
 
+  # Ensure Keycloak 26 built-in 'basic' default client scope (emits OIDC 'sub' claim in access tokens)
+  if [[ -n "$BASIC_SCOPE_ID" ]]; then
+    DEFAULT_SCOPES=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/clients/${CLIENT_UUID}/default-client-scopes" \
+      -H "Authorization: Bearer ${ADMIN_TOKEN}")
+    if [[ $(printf '%s' "$DEFAULT_SCOPES" | jq '[.[] | select(.name == "basic")] | length') -eq 0 ]]; then
+      OPTIONAL_SCOPES=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/clients/${CLIENT_UUID}/optional-client-scopes" \
+        -H "Authorization: Bearer ${ADMIN_TOKEN}")
+      if [[ $(printf '%s' "$OPTIONAL_SCOPES" | jq '[.[] | select(.name == "basic")] | length') -gt 0 ]]; then
+        curl -fsS -o /dev/null -X DELETE "${KC_URL}/admin/realms/${REALM}/clients/${CLIENT_UUID}/optional-client-scopes/${BASIC_SCOPE_ID}" \
+          -H "Authorization: Bearer ${ADMIN_TOKEN}"
+      fi
+      echo "  + Attaching default client scope 'basic' (sub claim) to ${CLIENT_ID}"
+      curl -fsS -o /dev/null -X PUT "${KC_URL}/admin/realms/${REALM}/clients/${CLIENT_UUID}/default-client-scopes/${BASIC_SCOPE_ID}" \
+        -H "Authorization: Bearer ${ADMIN_TOKEN}"
+    fi
+  fi
+
   MAPPERS=$(curl -fsS "${KC_URL}/admin/realms/${REALM}/clients/${CLIENT_UUID}/protocol-mappers/models" \
     -H "Authorization: Bearer ${ADMIN_TOKEN}")
+
+  if [[ -z "$BASIC_SCOPE_ID" || "$BASIC_HAS_SUB_MAPPER" -eq 0 ]]; then
+    if [[ $(printf '%s' "$MAPPERS" | jq '[.[] | select(.protocolMapper == "oidc-sub-mapper")] | length') -eq 0 ]]; then
+      echo "  + Adding fallback oidc-sub-mapper to ${CLIENT_ID}"
+      curl -fsS -o /dev/null -X POST "${KC_URL}/admin/realms/${REALM}/clients/${CLIENT_UUID}/protocol-mappers/models" \
+        -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d '{
+          "name": "subject-sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }'
+    fi
+  fi
 
   if [[ $(printf '%s' "$MAPPERS" | jq '[.[] | select(.name == "water-api-audience")] | length') -eq 0 ]]; then
     echo "  + Adding water-api-audience mapper to ${CLIENT_ID}"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/pobx/water-smart-bill/backend-go/adapters/blacklist"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/memory"
+	"github.com/pobx/water-smart-bill/backend-go/adapters/session"
 	"github.com/pobx/water-smart-bill/backend-go/adapters/web/rest"
 	"github.com/pobx/water-smart-bill/backend-go/application"
 	"github.com/pobx/water-smart-bill/backend-go/application/services"
@@ -181,6 +183,87 @@ func TestAuthBFF_Keycloak5xxReturns502Not401(t *testing.T) {
 	}
 }
 
+func TestAuthBFF_RejectsMissingSubClaimAndSessionRegistryError(t *testing.T) {
+	// Token intentionally missing "sub" (simulating misconfigured Keycloak 26 without "basic" scope)
+	noSubJWT := makeFakeJWT("", "jti-missing-sub-1")
+	validJWT := makeFakeJWT("sub-valid-1", "jti-valid-1")
+
+	var issueNoSub bool
+	mockKC := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		tok := validJWT
+		if issueNoSub {
+			tok = noSubJWT
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  tok,
+			"refresh_token": "rt-1",
+			"expires_in":    300,
+			"token_type":    "Bearer",
+		})
+	}))
+	defer mockKC.Close()
+
+	bl := blacklist.NewStore("")
+	srv := rest.NewServer(rest.ServerConfig{
+		AppEnv:           "production",
+		Verifier:         &stubVerifier{},
+		Blacklist:        bl,
+		SessionRegistry:  session.NewStore(""),
+		WaterService:     services.NewWaterBillService(memory.NewStore()),
+		KeycloakTokenURL: mockKC.URL,
+		KeycloakClientID: "water-web",
+		DisableRateLimit: true,
+	})
+
+	// 1. Login with token missing sub -> 502 Bad Gateway (fail closed)
+	issueNoSub = true
+	loginBody, _ := json.Marshal(map[string]string{"username": "qa_admin", "password": "secret"})
+	reqLogin := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	reqLogin.Header.Set("Content-Type", "application/json")
+	reqLogin.Header.Set("X-Device-Id", "dev-1")
+	recLogin := httptest.NewRecorder()
+	srv.ServeHTTP(recLogin, reqLogin)
+	if recLogin.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 Bad Gateway on login when Keycloak token lacks sub, got %d: %s", recLogin.Code, recLogin.Body.String())
+	}
+
+	// 2. Refresh with token missing sub -> 502 Bad Gateway and newly issued JTI is blacklisted
+	refBody, _ := json.Marshal(map[string]string{"refresh_token": "rt-1"})
+	reqRef := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewReader(refBody))
+	reqRef.Header.Set("Content-Type", "application/json")
+	reqRef.Header.Set("X-Device-Id", "dev-1")
+	recRef := httptest.NewRecorder()
+	srv.ServeHTTP(recRef, reqRef)
+	if recRef.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 Bad Gateway on refresh when Keycloak token lacks sub, got %d: %s", recRef.Code, recRef.Body.String())
+	}
+	if revoked, _ := bl.IsRevoked(context.Background(), "jti-missing-sub-1"); !revoked {
+		t.Fatalf("expected JTI from rejected missing-sub refresh token to be blacklisted")
+	}
+
+	// 3. Login with valid sub when SessionRegistry errors -> 503 Service Unavailable (fail closed)
+	issueNoSub = false
+	srvErrReg := rest.NewServer(rest.ServerConfig{
+		AppEnv:           "production",
+		Verifier:         &stubVerifier{},
+		Blacklist:        blacklist.NewStore(""),
+		SessionRegistry:  &errSessionRegistry{regErr: errors.New("redis down")},
+		WaterService:     services.NewWaterBillService(memory.NewStore()),
+		KeycloakTokenURL: mockKC.URL,
+		KeycloakClientID: "water-web",
+		DisableRateLimit: true,
+	})
+	reqErr := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	reqErr.Header.Set("Content-Type", "application/json")
+	reqErr.Header.Set("X-Device-Id", "dev-1")
+	recErr := httptest.NewRecorder()
+	srvErrReg.ServeHTTP(recErr, reqErr)
+	if recErr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 Service Unavailable when SessionRegistry fails on login, got %d: %s", recErr.Code, recErr.Body.String())
+	}
+}
+
 func TestKeycloakRealmConfigsAllowAdminOrgIDAttributeAndStaffMeterAccess(t *testing.T) {
 	realmFiles := []string{
 		filepath.Join("..", "..", "..", "..", "deploy", "keycloak", "realm-water.prod.json"),
@@ -198,8 +281,9 @@ func TestKeycloakRealmConfigsAllowAdminOrgIDAttributeAndStaffMeterAccess(t *test
 				Config     map[string][]string `json:"config"`
 			} `json:"components"`
 			Clients []struct {
-				ClientID        string `json:"clientId"`
-				ProtocolMappers []struct {
+				ClientID            string   `json:"clientId"`
+				DefaultClientScopes []string `json:"defaultClientScopes"`
+				ProtocolMappers     []struct {
 					Name   string            `json:"name"`
 					Config map[string]string `json:"config"`
 				} `json:"protocolMappers"`
@@ -233,6 +317,18 @@ func TestKeycloakRealmConfigsAllowAdminOrgIDAttributeAndStaffMeterAccess(t *test
 			for _, cl := range realm.Clients {
 				if cl.ClientID != targetClient {
 					continue
+				}
+				if len(cl.DefaultClientScopes) > 0 {
+					hasBasic := false
+					for _, sc := range cl.DefaultClientScopes {
+						if sc == "basic" {
+							hasBasic = true
+							break
+						}
+					}
+					if !hasBasic {
+						t.Fatalf("%s client %s specifies defaultClientScopes=%v without \"basic\" (Keycloak 26 omits sub claim without basic scope!)", relPath, targetClient, cl.DefaultClientScopes)
+					}
 				}
 				for _, pm := range cl.ProtocolMappers {
 					if pm.Config["claim.name"] == "org_id" && pm.Config["access.token.claim"] == "true" {

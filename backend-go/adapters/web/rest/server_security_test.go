@@ -22,10 +22,11 @@ import (
 
 type errSessionRegistry struct {
 	verifyErr error
+	regErr    error
 }
 
 func (e *errSessionRegistry) RegisterSession(_ context.Context, _, _, _ string, _ time.Duration) (*ports.ActiveSession, error) {
-	return nil, nil
+	return nil, e.regErr
 }
 func (e *errSessionRegistry) VerifySession(_ context.Context, _, _ string) (bool, error) {
 	return false, e.verifyErr
@@ -100,6 +101,46 @@ func TestAuthMiddleware_SanitizesJWTErrorAndFailsClosedOnSessionError(t *testing
 	srvMobile.ServeHTTP(recNoDev, reqNoDev)
 	if recNoDev.Code != http.StatusUnauthorized || !strings.Contains(recNoDev.Body.String(), "SESSION_REVOKED_OTHER_DEVICE") {
 		t.Fatalf("expected 401 SESSION_REVOKED_OTHER_DEVICE when active mobile user omits X-Device-Id, got %d: %s", recNoDev.Code, recNoDev.Body.String())
+	}
+
+	// 4. Token with empty Subject MUST be rejected fail-closed (401) on protected routes and /auth/sessions/register
+	srvEmptySub := rest.NewServer(rest.ServerConfig{
+		AppEnv: "production",
+		Verifier: &staticClaimsVerifier{byToken: map[string]application.Claims{
+			"no-sub-tok":  {JTI: "jti-nosub", Subject: "", OrgID: &orgOne, Roles: []string{application.RoleAdmin}},
+			"web-sub-tok": {JTI: "jti-web", Subject: "sub-web-only", OrgID: &orgOne, Roles: []string{application.RoleAdmin}},
+		}},
+		Blacklist:        blacklist.NewStore(""),
+		SessionRegistry:  session.NewStore(""),
+		WaterService:     services.NewWaterBillService(memory.NewStore()),
+		DisableRateLimit: true,
+	})
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/me"},
+		{http.MethodPost, "/api/v1/auth/sessions/register"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer no-sub-tok")
+		req.Header.Set("X-Device-Id", "dev-1")
+		rec := httptest.NewRecorder()
+		srvEmptySub.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for empty Subject on %s %s, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 5. Web-only user (with sub, no mobile registration, no X-Device-Id) succeeds across multiple tabs/requests
+	for i := 0; i < 2; i++ {
+		reqWeb := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		reqWeb.Header.Set("Authorization", "Bearer web-sub-tok")
+		recWeb := httptest.NewRecorder()
+		srvEmptySub.ServeHTTP(recWeb, reqWeb)
+		if recWeb.Code != http.StatusOK {
+			t.Fatalf("expected 200 for web-only multi-tab request #%d without X-Device-Id, got %d: %s", i+1, recWeb.Code, recWeb.Body.String())
+		}
 	}
 }
 

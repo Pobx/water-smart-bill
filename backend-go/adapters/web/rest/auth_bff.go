@@ -2,7 +2,9 @@ package rest
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -94,10 +96,22 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 		}
 
 		sub, jti := extractJWTSubAndJTI(tokResp.AccessToken)
+		if sub == "" {
+			if cfg.Blacklist != nil && jti != "" {
+				_ = cfg.Blacklist.RevokeToken(c.Request().Context(), jti, time.Now().Add(24*time.Hour))
+			}
+			return handler.WriteProblem(c, http.StatusBadGateway, "Auth Service Invalid Token", "โทเคนจากระบบยืนยันตัวตนไม่สมบูรณ์ (ขาด sub)")
+		}
 		revokedPrev := false
-		if cfg.SessionRegistry != nil && sub != "" && deviceID != "" {
+		if cfg.SessionRegistry != nil && deviceID != "" {
 			prev, regErr := cfg.SessionRegistry.RegisterSession(c.Request().Context(), sub, deviceID, jti, 30*24*time.Hour)
-			if regErr == nil && prev != nil && prev.DeviceID != deviceID {
+			if regErr != nil {
+				if cfg.Blacklist != nil && jti != "" {
+					_ = cfg.Blacklist.RevokeToken(c.Request().Context(), jti, time.Now().Add(24*time.Hour))
+				}
+				return handler.WriteProblem(c, http.StatusServiceUnavailable, "Service Unavailable", "ไม่สามารถบันทึกสถานะเซสชันได้ กรุณาลองใหม่อีกครั้ง")
+			}
+			if prev != nil && prev.DeviceID != deviceID {
 				revokedPrev = true
 				if cfg.Blacklist != nil && prev.JTI != "" {
 					_ = cfg.Blacklist.RevokeToken(c.Request().Context(), prev.JTI, time.Now().Add(24*time.Hour))
@@ -154,7 +168,13 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 		}
 
 		sub, jti := extractJWTSubAndJTI(tokResp.AccessToken)
-		if cfg.SessionRegistry != nil && sub != "" {
+		if sub == "" {
+			if cfg.Blacklist != nil && jti != "" {
+				_ = cfg.Blacklist.RevokeToken(c.Request().Context(), jti, time.Now().Add(24*time.Hour))
+			}
+			return handler.WriteProblem(c, http.StatusBadGateway, "Auth Service Invalid Token", "โทเคนจากระบบยืนยันตัวตนไม่สมบูรณ์ (ขาด sub)")
+		}
+		if cfg.SessionRegistry != nil {
 			active, verifyErr := cfg.SessionRegistry.VerifySession(c.Request().Context(), sub, deviceID)
 			if verifyErr != nil {
 				return handler.WriteProblem(c, http.StatusServiceUnavailable, "Service Unavailable", "ไม่สามารถตรวจสอบสถานะเซสชันได้")
@@ -170,7 +190,9 @@ func registerAuthBFFRoutes(e *echo.Echo, cfg ServerConfig) {
 				})
 			}
 			if deviceID != "" {
-				_, _ = cfg.SessionRegistry.RegisterSession(c.Request().Context(), sub, deviceID, jti, 30*24*time.Hour)
+				if _, regErr := cfg.SessionRegistry.RegisterSession(c.Request().Context(), sub, deviceID, jti, 30*24*time.Hour); regErr != nil {
+					return handler.WriteProblem(c, http.StatusServiceUnavailable, "Service Unavailable", "ไม่สามารถอัปเดตสถานะเซสชันได้")
+				}
 			}
 		}
 
@@ -222,5 +244,11 @@ func extractJWTSubAndJTI(rawJWT string) (string, string) {
 	if err := json.Unmarshal(decoded, &payload); err != nil {
 		return "", ""
 	}
-	return strings.TrimSpace(payload.Sub), strings.TrimSpace(payload.JTI)
+	sub := strings.TrimSpace(payload.Sub)
+	jti := strings.TrimSpace(payload.JTI)
+	if jti == "" && rawJWT != "" {
+		sum := sha256.Sum256([]byte(rawJWT))
+		jti = hex.EncodeToString(sum[:16])
+	}
+	return sub, jti
 }

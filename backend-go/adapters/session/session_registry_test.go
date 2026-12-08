@@ -178,3 +178,25 @@ func TestSessionRegistry_RedisNilDoesNotFallbackToStaleMemoryAndErrorFailsClosed
 		t.Fatalf("expected VerifySession to return error when Redis is unreachable")
 	}
 }
+
+func TestSessionRegistry_EmptyUserSubFailsClosedAndWebUserAllowed(t *testing.T) {
+	ctx := context.Background()
+	store := session.NewStore("")
+	defer store.Close()
+
+	if _, err := store.RegisterSession(ctx, "", "dev-1", "jti-1", time.Hour); err == nil {
+		t.Fatalf("expected RegisterSession to fail closed on empty userSub")
+	}
+	if _, err := store.RegisterSession(ctx, "sub-1", "", "jti-1", time.Hour); err == nil {
+		t.Fatalf("expected RegisterSession to fail closed on empty deviceID")
+	}
+	if ok, err := store.VerifySession(ctx, "", "dev-1"); err == nil || ok {
+		t.Fatalf("expected VerifySession to fail closed on empty userSub, got ok=%v err=%v", ok, err)
+	}
+
+	// Web-only user (no registered mobile device in Redis) must be allowed without X-Device-Id
+	ok, err := store.VerifySession(ctx, "web-user-sub-1", "")
+	if err != nil || !ok {
+		t.Fatalf("expected web-only user without X-Device-Id to be allowed, got ok=%v err=%v", ok, err)
+	}
+}

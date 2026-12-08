@@ -121,6 +121,7 @@ jobs:
           API_BASE_URL: https://staging.api.wsbill.tech
           WEB_BASE_URL: https://staging.wsbill.tech
           KEYCLOAK_PUBLIC_URL: https://staging.auth.wsbill.tech
+          KEYCLOAK_REALM: staging
           STAGING_TEST_USERNAME: ${{ secrets.STAGING_TEST_USERNAME || 'qa_automate_admin' }}
           STAGING_TEST_PASSWORD: ${{ secrets.STAGING_TEST_PASSWORD }}
           KEYCLOAK_ADMIN: ${{ secrets.KEYCLOAK_ADMIN }}

@@ -78,7 +78,7 @@
         "th.go.watersmartbill://oauth/logout"
       ],
       "webOrigins": [],
-      "defaultClientScopes": ["openid", "profile", "email", "roles"],
+      "defaultClientScopes": ["basic", "profile", "email", "roles"],
       "optionalClientScopes": ["offline_access"],
       "protocolMappers": [
         {
