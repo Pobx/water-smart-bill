@@ -24,6 +24,7 @@
 | [0015](0015-api-reliability-concurrency-and-kvm2-hardening.md) | การเสริมความเสถียรของ API, การจัดการ Concurrency/Integrity ฐานข้อมูล และการ Hardening โครงสร้างพื้นฐาน Hostinger KVM 2 | 2026-12-07 | **Accepted** |
 | [0016](0016-flutter-mobile-production-grade-hardening.md) | การยกระดับแอปพลิเคชัน Flutter Mobile สู่ระดับ Production-Grade (Auth/Sync, Reading/Printing/Camera และ Native Android Bluetooth/Release Security) | 2026-12-07 | **Accepted** |
 | [0017](0017-multi-tab-concurrency-and-optimistic-locking.md) | ระบบป้องกันการบันทึกพร้อมกันข้ามแท็บและข้ามหน้าจอ (Multi-Tab Concurrency, Optimistic Locking & Cross-Tab Sync) | 2026-12-08 | **Accepted** |
+| [0018](0018-integrate-openui-framework.md) | การผสานรวม OpenUI (thesysdev/openui) เข้ากับเวิร์กโฟลว์การพัฒนาของ water-smart-bill | 2026-12-10 | **Accepted** |
 
 ---
 
